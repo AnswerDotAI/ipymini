@@ -11,20 +11,14 @@ __all__ = ["MiniStream", "coalesce_streams"]
 class MiniStream:
     "File-like stream that line-buffers live output to a `sink` and optionally records chunks in `events`."
 
-    def __init__(self,
-        name: str, # Stream name, typically `'stdout'` or `'stderr'`
-        events: list[dict] | None, # Mutable event list appended on write, or `None` when streaming live only
-        sink: Callable[[str, str], None] | None = None, # Optional live callback `(name, text)` flushed on newline or `flush()`
-    ):
+    def __init__(self, name: str, events: list[dict] | None, sink: Callable[[str, str], None] | None = None):
         "Initialize stream buffer for `name` targeting `events` and/or `sink`."
         self.name = name
         self.events = events
         self.sink = sink
         self.buffer = []
 
-    def write(self,
-        value, # Text, bytes, or object coerced to string (empty or `None` is a no-op)
-    ) -> int: # Number of characters written
+    def write(self, value) -> int:
         "Write `value` to the live line buffer and/or `events` list."
         if value is None: return 0
         if isinstance(value, bytes): text = value.decode(errors="replace")
@@ -36,9 +30,7 @@ class MiniStream:
         self.events.append({"name": self.name, "text": text})
         return len(text)
 
-    def writelines(self,
-        lines, # Iterable of strings or values passed to `write`
-    ) -> int: # Total characters written across all items
+    def writelines(self, lines) -> int:
         "Write each item in `lines` sequentially."
         total = 0
         for line in lines: total += self.write(line) or 0
@@ -50,18 +42,14 @@ class MiniStream:
         text, self.buffer = "".join(self.buffer), []
         self.sink(self.name, text)
 
-    def isatty(self) -> bool: # Always `False`
-        "Report that this captured stream is not a TTY."
-        return False
+    def isatty(self) -> bool: return False
 
     def _emit_live(self, text: str):
         self.buffer.append(text)
         if text.endswith("\n"): self.flush()
 
 
-def coalesce_streams(
-    events: list[dict], # Sequence of `{'name': ..., 'text': ...}` stream event dicts
-) -> list[dict]: # Compacted list with adjacent same-name events joined
+def coalesce_streams(events: list[dict]) -> list[dict]:
     """Merge adjacent same-name stream events into one event each.
 
     ```{python}

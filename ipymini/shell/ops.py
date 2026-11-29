@@ -20,12 +20,8 @@ __all__ = ["run_op", "fmt_result", "ops"]
 ops = ("schemas", "call", "eval")
 
 
-async def run_op(
-    ipy,        # Active IPython `InteractiveShell`
-    name: str,  # Operation name (`'schemas'`, `'eval'`, or `'call'`)
-    params,     # Operation parameters (list of names/expressions, or `{'name': ..., 'args': ...}` for `'call'`)
-) -> tuple[dict, dict] | None: # `(mime_bundle, metadata)`, or `None` when a `'call'` returns `None`
-    "Execute metadata operation `name` inside `kernmini.user_code()` (interruptible) and format its result."
+async def run_op(ipy, name: str, params) -> tuple[dict, dict] | None:
+    "Execute metadata operation `name` (`'schemas'`, `'eval'`, or `'call'`) inside `kernmini.user_code()` and format its result."
     with user_code():
         if name == "schemas": return {"application/json": {n: _schema(ipy.user_ns, n) for n in params}}, {}
         if name == "eval": return {"application/json": {e: _eval(ipy, e) for e in params}}, {}
@@ -34,10 +30,7 @@ async def run_op(
     return None if res is None else fmt_result(ipy, res)
 
 
-def fmt_result(
-    ipy, # Active IPython `InteractiveShell`
-    obj, # Python object to serialize into a MIME display bundle
-) -> tuple[dict, dict]: # `(mime_bundle, metadata)` with binary MIME values base64-encoded
+def fmt_result(ipy, obj) -> tuple[dict, dict]:
     "Format `obj` into a Jupyter MIME bundle and metadata dict (passing through `str` and detected binary MIME bytes)."
     if isinstance(obj, str): data, md = {"text/plain": obj}, {}
     elif isinstance(obj, bytes) and (mime := detect_mime(obj)): data, md = {mime: obj}, {}

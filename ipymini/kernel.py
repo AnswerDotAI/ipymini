@@ -11,9 +11,7 @@ from .shell import MiniShell
 __all__ = ["run_kernel"]
 
 
-def run_kernel(
-    connection_file: str, # Path to the Jupyter JSON connection file
-):
+def run_kernel(connection_file: str):
     "Run the `ipymini` Jupyter kernel against `connection_file` in its own process group."
     user_ns, first = {}, True
     def shell_factory():

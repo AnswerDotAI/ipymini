@@ -12,11 +12,7 @@ from IPython.utils.tokenutil import token_at_cursor
 __all__ = ["sig_help"]
 
 
-def sig_help(
-    ipy,             # Active IPython `InteractiveShell`
-    code: str,       # Cell source text containing the call
-    cursor_pos: int, # 0-based character offset of the cursor in `code`
-) -> dict: # Dict with `signatures`, `activeSignature`, and `activeParameter`, or `{}` when unavailable
+def sig_help(ipy, code: str, cursor_pos: int) -> dict:
     "Return signature help for the innermost call at `cursor_pos` in `code`."
     sigs = _sig_dyn(ipy, code, cursor_pos) or _sig_jedi(ipy, code, cursor_pos)
     return dict(signatures=sigs, activeSignature=0, activeParameter=sigs[0]['activeParameter']) if sigs else {}

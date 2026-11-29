@@ -16,14 +16,8 @@ _kernel = None
 
 class IpyminiComm(base_comm.BaseComm):
     "`comm.base_comm.BaseComm` implementation publishing outbound comm messages over `ipymini`'s IOPub socket."
-    def publish_msg(
-        self,
-        msg_type: str,                     # Jupyter comm message type (`'comm_open'`, `'comm_msg'`, `'comm_close'`)
-        data: base_comm.MaybeDict = None,  # JSON-serializable comm payload
-        metadata: base_comm.MaybeDict = None, # Optional message metadata
-        buffers: base_comm.BuffersType = None,# Optional binary buffer sequence
-        **keys,
-    ) -> None:
+    def publish_msg(self, msg_type: str, data: base_comm.MaybeDict = None,
+        metadata: base_comm.MaybeDict = None, buffers: base_comm.BuffersType = None, **keys) -> None:
         "Send a comm message on the bound kernel's IOPub channel (no-op if no kernel is bound)."
         kernel = _kernel
         if kernel is None: return
@@ -31,16 +25,14 @@ class IpyminiComm(base_comm.BaseComm):
         kernel.iopub.send(msg_type, kernel.current_parent(), content=content, metadata=metadata or {}, ident=self.topic, buffers=buffers)
 
 
-def set_kernel(
-    kernel, # Running `kernmini` kernel instance (or `None` to unbind)
-) -> None:
+def set_kernel(kernel) -> None:
     "Bind the comm layer to a running kernel so outbound comms publish on its IOPub."
     global _kernel
     _kernel = kernel
 
 
 @lru_cache
-def get_comm_manager() -> base_comm.CommManager: # Process-wide singleton `CommManager`
+def get_comm_manager() -> base_comm.CommManager:
     "Return the cached process-wide `comm.base_comm.CommManager`."
     return base_comm.CommManager()
 

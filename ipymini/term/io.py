@@ -167,13 +167,7 @@ def _thread_local_getpass(prompt: str = "Password: ", stream=None)->str:
 
 
 @contextmanager
-def thread_local_io(
-    shell, # IPython shell instance returned by `get_ipython()` inside this context
-    stdout, # Stream object handling `sys.stdout` writes
-    stderr, # Stream object handling `sys.stderr` writes
-    request_input: Callable[[str, bool], str], # Callback `(prompt, password) -> text` for `input()` and `getpass()`
-    allow_stdin: bool, # Allow stdin calls; `False` raises `StdinNotImplementedError`
-):
+def thread_local_io(shell, stdout, stderr, request_input: Callable[[str, bool], str], allow_stdin: bool):
     "Bind `stdout`, `stderr`, `input`, `getpass`, and `get_ipython` for the current context and spawned threads."
     io_state.install()
     prev = io_state.push(shell, stdout, stderr, request_input, allow_stdin)

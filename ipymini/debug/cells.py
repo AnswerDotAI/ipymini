@@ -17,10 +17,7 @@ __all__ = ["debug_cell_filename", "murmur2_x86", "debug_tmp_directory", "DEBUG_H
 DEBUG_HASH_SEED = 0xC70F6907
 
 
-def debug_cell_filename(
-    code: str,        # Cell source text to hash
-    ext: str = ".py", # File extension appended to the hashed filename
-) -> str: # Full synthetic path (or `$KERNMINI_CELL_NAME` when set)
+def debug_cell_filename(code: str, ext: str = ".py") -> str:
     "Compute an `ipykernel`-compatible debug cell filename, honoring `$KERNMINI_CELL_NAME`."
     cell_name = os.environ.get("KERNMINI_CELL_NAME")
     if cell_name is None:
@@ -29,10 +26,7 @@ def debug_cell_filename(
     return cell_name
 
 
-def murmur2_x86(
-    data: str, # UTF-8 text to hash
-    seed: int, # 32-bit unsigned hash seed
-) -> int: # 32-bit unsigned Murmur2 x86 digest
+def murmur2_x86(data: str, seed: int) -> int:
     "Return the 32-bit Murmur2 x86 hash of UTF-8 `data` with `seed`."
     m = 0x5BD1E995
     data_bytes = data.encode("utf-8")
@@ -62,6 +56,6 @@ def murmur2_x86(
     return h
 
 
-def debug_tmp_directory() -> str: # Per-process temporary directory `<tempdir>/kernmini_<pid>`
+def debug_tmp_directory() -> str:
     "Return the per-process temporary directory used for dumped debug cells."
     return os.path.join(tempfile.gettempdir(), f"kernmini_{os.getpid()}")
