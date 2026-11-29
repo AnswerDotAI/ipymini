@@ -16,8 +16,14 @@ _kernel = None
 
 class IpyminiComm(base_comm.BaseComm):
     "`comm.base_comm.BaseComm` implementation publishing outbound comm messages over `ipymini`'s IOPub socket."
-    def publish_msg(self, msg_type: str, data: base_comm.MaybeDict = None,
-        metadata: base_comm.MaybeDict = None, buffers: base_comm.BuffersType = None, **keys) -> None:
+    def publish_msg(
+        self,
+        msg_type: str,                        # Jupyter comm message type (`'comm_open'`, `'comm_msg'`, `'comm_close'`)
+        data: base_comm.MaybeDict = None,     # JSON-serializable comm payload
+        metadata: base_comm.MaybeDict = None, # Optional message metadata
+        buffers: base_comm.BuffersType = None,# Optional binary buffer sequence
+        **keys,
+    ) -> None:
         "Send a comm message on the bound kernel's IOPub channel (no-op if no kernel is bound)."
         kernel = _kernel
         if kernel is None: return
@@ -26,7 +32,7 @@ class IpyminiComm(base_comm.BaseComm):
 
 
 def set_kernel(kernel) -> None:
-    "Bind the comm layer to a running kernel so outbound comms publish on its IOPub."
+    "Bind the comm layer to a running kernel (or `None` to unbind) so outbound comms publish on its IOPub."
     global _kernel
     _kernel = kernel
 

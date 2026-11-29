@@ -157,7 +157,10 @@ class MiniShell:
             debug_just_my_code=False, filter_internal_frames=True)
 
     @contextmanager
-    def execution_context(self, *, allow_stdin: bool, silent: bool):
+    def execution_context(self, *,
+        allow_stdin: bool, # Allow stdin prompts during execution
+        silent: bool, # Suppress live stream and display emission
+    ):
         "Reset capture buffers and route thread-local IO for a single cell execution."
         self.capture.reset()
         with self.capture.capture(allow_stdin=bool(allow_stdin), silent=silent): yield
@@ -266,7 +269,7 @@ class MiniShell:
         snapshot = self.capture.snapshot(result=self.ipy.displayhook.last, result_metadata=result_meta)
         return dict(**snapshot, error=error, user_expressions=user_expr, payload=payload)
 
-    def kernel_info(self) -> dict:
+    def kernel_info(self) -> dict: # `kernel_info_reply` fields (`implementation`, `supported_features`, `language_info`)
         "Return `ipymini`'s contribution to `kernel_info_reply`: implementation identity, registered operations, and Python `language_info`."
         try: impl_version = version("ipymini")
         except PackageNotFoundError: impl_version = "0.0.0+local"
@@ -285,28 +288,36 @@ class MiniShell:
     def comm_manager(self): return get_comm_manager()
 
     def comm_info(self, target_name: str | None = None) -> dict:
-        "List open comms, optionally filtered by `target_name`."
+        "List open comms as `{'status': 'ok', 'comms': ...}`, optionally filtered by `target_name`."
         comms = {cid: {"target_name": comm.target_name} for cid, comm in self.comm_manager.comms.items()
             if target_name is None or comm.target_name == target_name}
         return {"status": "ok", "comms": comms}
 
-    def message(self, msg_type: str, content: dict, buffers: list):
+    def message(self,
+        msg_type: str, # Comm message type (`'comm_open'`, `'comm_msg'`, `'comm_close'`)
+        content: dict, # Jupyter message content payload
+        buffers: list, # Binary buffer frames accompanying the comm message
+    ):
         "Dispatch an incoming comm message to `self.comm_manager`."
         msg = dict(header=dict(msg_type=msg_type), content=content, buffers=buffers)
         getattr(self.comm_manager, msg_type)(None, None, msg)
 
 
-    def set_stream_sender(self, sender: Callable[[str, str], None] | None): self.capture.set_stream_sender(sender)
+    def set_stream_sender(self, sender: Callable[[str, str], None] | None):
+        "Set live stdout/stderr callback `(stream_name, text)`, or `None` to buffer."
+        self.capture.set_stream_sender(sender)
 
-    def set_display_sender(self, sender: Callable[[dict], None] | None): self.capture.set_display_sender(sender)
+    def set_display_sender(self, sender: Callable[[dict], None] | None):
+        "Set live display callback receiving event dicts, or `None` to buffer."
+        self.capture.set_display_sender(sender)
 
     def set_input_sender(self, sender: Callable[[str, bool], str]):
-        "Replace the stdin input callback on the shell and capture layer."
+        "Replace the stdin input callback `(prompt, password) -> text` on the shell and capture layer."
         self.request_input = sender
         self.capture.set_input_sender(sender)
 
     def complete(self, code: str, cursor_pos: int | None = None) -> dict:
-        "Return completion matches for `code` at `cursor_pos`, with per-match `rank` in experimental metadata."
+        "Return a Jupyter `complete_reply` dict for `code` at `cursor_pos` (default `len(code)`), with per-match `rank` in experimental metadata."
         if cursor_pos is None: cursor_pos = len(code)
         completions = [c for c in _rectify_completions(code, self.ipy.Completer.completions(code, cursor_pos))
             if not c.text.startswith("__") or "__" in code]
@@ -316,7 +327,11 @@ class MiniShell:
         return dict(matches=[c.text for c in completions], cursor_start=start, cursor_end=end,
             metadata={experimental_completions_key: exp}, status="ok")
 
-    def inspect(self, code: str, cursor_pos: int | None = None, detail_level: int = 0) -> dict:
+    def inspect(self,
+        code: str, # Source buffer containing the expression to inspect
+        cursor_pos: int | None = None, # Cursor offset in `code` (defaults to end of string)
+        detail_level: int = 0, # IPython detail level (`0` for brief, `1` for full source)
+    ) -> dict: # Jupyter `inspect_reply` dict with `status`, `found`, `data`, and `metadata`
         "Return IPython's inspection bundle for the name at `cursor_pos`, plus signature help as `application/json`."
         if cursor_pos is None: cursor_pos = len(code)
         name = token_at_cursor(code, cursor_pos)
@@ -329,7 +344,7 @@ class MiniShell:
         return dict(status="ok", found=bool(bundle), data=bundle, metadata={})
 
     def is_complete(self, code: str) -> dict:
-        "Report whether `code` is syntactically complete and its continuation indent."
+        "Report whether `code` is syntactically complete as `{'status': ...}` (`'complete'`, `'incomplete'`, `'invalid'`, `'unknown'`) plus `'indent'` when incomplete."
         tm = getattr(self.ipy, "input_transformer_manager", None)
         if tm is None: tm = self.ipy.input_splitter
         status, indent_spaces = tm.check_complete(code)
@@ -356,12 +371,12 @@ class MiniShell:
         return {"status": "ok", "history": list(hist)}
 
     def debug_request(self, request: dict) -> dict:
-        "Handle a Jupyter `debug_request` DAP message via `self.debugger`."
+        "Handle a Jupyter `debug_request` DAP message via `self.debugger`, returning `{'response': ..., 'events': ...}`."
         response, events = self.debugger.process_request(request)
         return {"response": response, "events": events}
 
     def set_env(self, env: dict[str, str | None]):
-        "Update process environment variables in `os.environ`."
+        "Update process environment variables in `os.environ` (`None` unsets a key)."
         for k, v in env.items():
             if v is None: os.environ.pop(k, None)
             else: os.environ[k] = v

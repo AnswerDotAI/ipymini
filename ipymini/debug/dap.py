@@ -91,7 +91,9 @@ class Debugger:
         if self.event_callback: self.event_callback(msg)
         else: self.events.append(msg)
 
-    def process_request(self, request: dict) -> tuple[dict, list]:
+    def process_request(self,
+        request: dict, # Incoming DAP request dict containing `command`, optional `seq`, and `arguments`
+    ) -> tuple[dict, list]: # `(response, events)` pair for the Jupyter `debug_reply` and queued DAP events
         "Dispatch a DAP `request` locally or through `debugpy` and return its response plus queued events."
         self.events = []
         command = request.get("command")

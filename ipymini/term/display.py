@@ -25,16 +25,27 @@ __all__ = ["MiniDisplayPublisher", "MiniDisplayHook", "full_metadata"]
 class MiniDisplayPublisher(DisplayPublisher):
     "IPython `DisplayPublisher` that streams display events live or buffers them for snapshots."
 
-    def __init__(self, sender=None, live_var=None):
+    def __init__(self,
+        sender=None, # Optional callable receiving each display or `clear_output` event dict when live
+        live_var=None, # Optional `ContextVar[bool]` toggling live emission vs buffering
+    ):
         "Initialize display publisher with optional live `sender` and `live_var` gate."
         super().__init__()
         self.events = []
         self.sender = sender
         self.live_var = live_var
 
-    def set_sender(self, sender): self.sender = sender
+    def set_sender(self, sender):
+        "Set the live display event sender callable, or `None` to buffer events."
+        self.sender = sender
 
-    def publish(self, data: dict, metadata: dict | None = None, transient: dict | None = None, update: bool = False, **kwargs):
+    def publish(self,
+        data: dict, # MIME-type keyed display bundle
+        metadata: dict | None = None, # Optional MIME-type keyed metadata
+        transient: dict | None = None, # Optional transient display fields such as `display_id`
+        update: bool = False, # True to emit an `update_display_data` event instead of `display_data`
+        **kwargs,
+    ):
         "Emit a display event live when active, or append it to `self.events`."
         buffers = kwargs.get("buffers")
         event = dict(type="display", data=data, metadata=metadata or {}, transient=transient or {}, update=bool(update), buffers=buffers)
@@ -43,7 +54,7 @@ class MiniDisplayPublisher(DisplayPublisher):
         else: self.events.append(event)
 
     def clear_output(self, wait: bool = False):
-        "Emit a `clear_output` event live when active, or append it to `self.events`."
+        "Emit a `clear_output` event live when active (`wait=True` waits for new output before clearing), or append it to `self.events`."
         event = {"type": "clear_output", "wait": bool(wait)}
         live = self.live_var.get() if self.live_var is not None else False
         if self.sender is not None and live: self.sender(event)

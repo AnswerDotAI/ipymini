@@ -18,7 +18,10 @@ log = logging.getLogger("ipymini.term")
 class IPythonCapture:
     "Coordinate `MiniDisplayPublisher`, `MiniDisplayHook`, and `MiniStream` capture for an IPython shell."
 
-    def __init__(self, shell, request_input: Callable[[str, bool], str]):
+    def __init__(self,
+        shell, # IPython `InteractiveShell` instance whose display hooks are replaced
+        request_input: Callable[[str, bool], str], # Callback `(prompt, password) -> text` for stdin requests
+    ):
         "Install display and stream capture hooks on `shell`."
         self.shell = shell
         self.request_input = request_input
@@ -35,17 +38,19 @@ class IPythonCapture:
         self.stderr = MiniStream("stderr", self.stream_events, sink=self._emit_stream)
 
     def set_stream_sender(self, sender: Callable[[str, str], None] | None):
-        "Set or clear the live stdout/stderr sender."
+        "Set live stdout/stderr callback `(stream_name, text)`, or `None` to buffer."
         self.stream_sender = sender
         ev = None if sender is not None else self.stream_events
         self.stdout.events, self.stderr.events = ev, ev
 
     def set_display_sender(self, sender: Callable[[dict], None] | None):
-        "Set or clear the live display event sender."
+        "Set live display event callback receiving event dicts, or `None` to buffer."
         self.display_sender = sender
         if hasattr(self.shell.display_pub, "set_sender"): self.shell.display_pub.set_sender(sender)
 
-    def set_input_sender(self, sender: Callable[[str, bool], str]): self.request_input = sender
+    def set_input_sender(self, sender: Callable[[str, bool], str]):
+        "Replace the stdin input callback `(prompt, password) -> text`."
+        self.request_input = sender
 
     def reset(self):
         "Clear buffered display events, last result state, traceback, and stream events."
@@ -57,7 +62,10 @@ class IPythonCapture:
         self.stream_events.clear()
 
     @contextmanager
-    def capture(self, *, allow_stdin: bool, silent: bool):
+    def capture(self, *,
+        allow_stdin: bool, # Allow `input()` and `getpass()` via `request_input`
+        silent: bool, # Suppress live stream and display emission while capturing
+    ):
         "Context manager routing thread-local IO to captured streams and flushing on exit."
         display_token = self.display_live.set(not silent and self.display_sender is not None)
         stream_token = self.stream_live.set(not silent and self.stream_sender is not None)
@@ -77,7 +85,10 @@ class IPythonCapture:
         self.shell.payload_manager.clear_payload()
         return self._dedupe_set_next_input(payload)
 
-    def snapshot(self, *, result=None, result_metadata=None) -> dict:
+    def snapshot(self, *,
+        result=None, # Optional override for the formatted result MIME bundle
+        result_metadata=None, # Optional override for the result metadata dict
+    ) -> dict: # Dict with `streams`, `display`, `result`, and `result_metadata`
         "Collect buffered streams, display events, and execution result into a reply snapshot."
         streams = [] if self.stream_sender is not None else coalesce_streams(self.stream_events)
         display_events = [] if self.display_sender is not None else list(self.shell.display_pub.events)

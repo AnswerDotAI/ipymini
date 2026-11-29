@@ -57,5 +57,5 @@ def murmur2_x86(data: str, seed: int) -> int:
 
 
 def debug_tmp_directory() -> str:
-    "Return the per-process temporary directory used for dumped debug cells."
+    "Return the per-process temporary directory (`<tempdir>/kernmini_<pid>`) used for dumped debug cells."
     return os.path.join(tempfile.gettempdir(), f"kernmini_{os.getpid()}")

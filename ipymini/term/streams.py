@@ -11,7 +11,11 @@ __all__ = ["MiniStream", "coalesce_streams"]
 class MiniStream:
     "File-like stream that line-buffers live output to a `sink` and optionally records chunks in `events`."
 
-    def __init__(self, name: str, events: list[dict] | None, sink: Callable[[str, str], None] | None = None):
+    def __init__(self,
+        name: str, # Stream name, typically `'stdout'` or `'stderr'`
+        events: list[dict] | None, # Mutable event list appended on write, or `None` when streaming live only
+        sink: Callable[[str, str], None] | None = None, # Optional live callback `(name, text)` flushed on newline or `flush()`
+    ):
         "Initialize stream buffer for `name` targeting `events` and/or `sink`."
         self.name = name
         self.events = events
@@ -19,7 +23,7 @@ class MiniStream:
         self.buffer = []
 
     def write(self, value) -> int:
-        "Write `value` to the live line buffer and/or `events` list."
+        "Write `value` (text, bytes, or coerced via `str`; `None` or empty is a no-op) to the live line buffer and/or `events` list, returning character count."
         if value is None: return 0
         if isinstance(value, bytes): text = value.decode(errors="replace")
         elif isinstance(value, str): text = value
