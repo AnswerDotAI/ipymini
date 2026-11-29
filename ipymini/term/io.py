@@ -1,3 +1,10 @@
+"""ContextVar-backed stdout, stderr, stdin, and `get_ipython` routing across concurrent shell threads.
+
+Calling `thread_local_io` lazily installs process-wide hooks on `sys.stdout`, `sys.stderr`, `builtins.input`, `getpass.getpass`, `get_ipython`, `threading.Thread.start`, and `ThreadPoolExecutor.submit` so child threads and pooled tasks inherit the active execution's IO context. Calling `input()` or `getpass()` when `allow_stdin=False` or no input handler is active raises `StdinNotImplementedError`.
+"""
+# - order: 4
+# - title: Thread-local IO
+
 import builtins, contextvars, functools, getpass, sys, threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -6,6 +13,8 @@ from typing import Callable
 import IPython
 from IPython.core import getipython as _getipython_mod
 from IPython.core.error import StdinNotImplementedError
+
+__all__ = ["thread_local_io", "StdinNotImplementedError", "io_state"]
 
 class _ThreadLocalStream:
     def __init__(self, name: str, default): self.name, self.default = name, default
@@ -158,7 +167,14 @@ def _thread_local_getpass(prompt: str = "Password: ", stream=None)->str:
 
 
 @contextmanager
-def thread_local_io(shell, stdout, stderr, request_input: Callable[[str, bool], str], allow_stdin: bool):
+def thread_local_io(
+    shell, # IPython shell instance returned by `get_ipython()` inside this context
+    stdout, # Stream object handling `sys.stdout` writes
+    stderr, # Stream object handling `sys.stderr` writes
+    request_input: Callable[[str, bool], str], # Callback `(prompt, password) -> text` for `input()` and `getpass()`
+    allow_stdin: bool, # Allow stdin calls; `False` raises `StdinNotImplementedError`
+):
+    "Bind `stdout`, `stderr`, `input`, `getpass`, and `get_ipython` for the current context and spawned threads."
     io_state.install()
     prev = io_state.push(shell, stdout, stderr, request_input, allow_stdin)
     try: yield

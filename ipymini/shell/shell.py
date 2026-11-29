@@ -1,3 +1,10 @@
+"""IPython `InteractiveShell` adapter for Jupyter execute, complete, inspect, history, comm, and debug requests.
+
+`MiniShell` wraps an IPython shell with `IPythonCapture`, `Debugger`, `ipymini.shell.ops`, and `ipymini.shell.comms`. `execute` catches `Exception` and `KeyboardInterrupt` into the returned `error` dict rather than raising, while process/task `BaseException` subclasses propagate. Set `IPYMINI_USE_JEDI=0/1` to override IPython's Jedi completer setting, or `KERNMINI_DEBUG=1` to log shell debug lines to stderr.
+"""
+# - order: 1
+# - title: MiniShell
+
 import asyncio, json, logging, os, sys, threading, traceback, warnings
 from importlib.metadata import PackageNotFoundError, version
 from contextlib import contextmanager
@@ -24,6 +31,8 @@ from .comms import get_comm_manager, set_kernel
 from .ops import ops, run_op
 from .sighelp import sig_help
 from ipymini.term import IPythonCapture
+
+__all__ = ["MiniShell"]
 
 _debug = os.environ.get("KERNMINI_DEBUG", "").lower() in ("1", "true", "yes")
 _real_stderr = sys.__stderr__  # Use original stderr, not wrapped version
@@ -98,9 +107,16 @@ def _share_history(shell, parent):
 
 
 class MiniShell:
-    def __init__(self, request_input: Callable[[str, bool], str], debug_event_callback: Callable[[dict], None] | None = None,
-        *, user_ns: dict | None = None, use_singleton: bool = True):
-        "Initialize IPython shell, IO capture, and debugger hooks."
+    "IPython `InteractiveShell` adapter exposing async execution, completion, inspection, history, comms, and DAP debugging."
+
+    def __init__(self,
+        request_input: Callable[[str, bool], str], # Callback `(prompt, password) -> text` for stdin requests
+        debug_event_callback: Callable[[dict], None] | None = None, # Optional callback receiving DAP event dicts live
+        *,
+        user_ns: dict | None = None, # Shared or custom namespace dict for IPython execution
+        use_singleton: bool = True, # True to reuse `InteractiveShell.instance()`, False for an isolated subshell
+    ):
+        "Initialize IPython shell, IO capture, startup profile, and DAP debugger hooks."
         from IPython.core import page
 
         os.environ.setdefault("MPLBACKEND", "module://matplotlib_inline.backend_inline")
@@ -141,13 +157,19 @@ class MiniShell:
             debug_just_my_code=False, filter_internal_frames=True)
 
     @contextmanager
-    def execution_context(self, *, allow_stdin: bool, silent: bool):
+    def execution_context(self, *,
+        allow_stdin: bool, # Allow stdin prompts during execution
+        silent: bool, # Suppress live stream and display emission
+    ):
+        "Reset capture buffers and route thread-local IO for a single cell execution."
         self.capture.reset()
         with self.capture.capture(allow_stdin=bool(allow_stdin), silent=silent): yield
 
     @contextmanager
-    def output_context(self, *, allow_stdin: bool = False):
-        "Live-capture stdout/stderr/display for out-of-cell handlers (e.g. comm callbacks) without resetting execute state."
+    def output_context(self, *,
+        allow_stdin: bool = False, # Allow stdin prompts inside the context
+    ):
+        "Live-capture stdout, stderr, and display events for out-of-cell handlers (such as comm callbacks) without resetting execute state."
         with self.capture.capture(allow_stdin=allow_stdin, silent=False): yield
 
     def _payloadpage_page(self, strg, start: int = 0, screen_lines: int = 0, pager_cmd=None):
@@ -204,9 +226,15 @@ class MiniShell:
         self.ipy.displayhook.last_execution_count = self.ipy.execution_count
         self.ipy.displayhook.write_format_data(*res)
 
-    async def execute(self, code: str, silent: bool = False, store_history: bool = True, user_expressions=None,
-        allow_stdin: bool = False, execution_count: int | None = None) -> dict:
-        "Execute `code` in IPython and return captured outputs/errors (never raises). `execution_count` sets IPython's counter for this cell. An operation in the request's metadata runs instead of `code`."
+    async def execute(self,
+        code: str, # Python or IPython cell source to execute
+        silent: bool = False, # Suppress live output and history when True
+        store_history: bool = True, # Record cell in IPython history when True
+        user_expressions: dict | str | None = None, # Optional dict (or JSON string) of expressions evaluated after execution
+        allow_stdin: bool = False, # Allow `input()` and `getpass()` prompts during execution
+        execution_count: int | None = None, # Explicit IPython execution counter for this cell
+    ) -> dict: # Reply snapshot with `streams`, `display`, `result`, `result_metadata`, `error`, `user_expressions`, and `payload`
+        "Execute `code` in IPython and return captured outputs or an `error` dict without raising. An operation in the request metadata runs instead of `code`."
         _dbg(f"execute start: {code[:30]!r}...")
         result = None
         raised = None
@@ -243,8 +271,8 @@ class MiniShell:
         snapshot = self.capture.snapshot(result=self.ipy.displayhook.last, result_metadata=result_meta)
         return dict(**snapshot, error=error, user_expressions=user_expr, payload=payload)
 
-    def kernel_info(self) -> dict:
-        "ipymini's contribution to kernel_info_reply: implementation identity, supported operations and Python language_info."
+    def kernel_info(self) -> dict: # `kernel_info_reply` fields (`implementation`, `supported_features`, `language_info`)
+        "Return `ipymini`'s contribution to `kernel_info_reply`: implementation identity, registered operations, and Python `language_info`."
         try: impl_version = version("ipymini")
         except PackageNotFoundError: impl_version = "0.0.0+local"
         pyver = ".".join(str(x) for x in sys.version_info[:3])
@@ -252,37 +280,61 @@ class MiniShell:
             language_info=dict(name="python", version=pyver, mimetype="text/x-python", file_extension=".py",
                 pygments_lexer="python", codemirror_mode={"name": "ipython", "version": 3}, nbconvert_exporter="python"))
 
-    def bind_kernel(self, kernel):
-        "Attach the running kernel: `get_ipython().kernel` works (ipywidgets expects it), and the global comm layer publishes through it."
+    def bind_kernel(self,
+        kernel, # Running `kernmini` kernel object exposing `.iopub.send`
+    ):
+        "Attach `kernel` so `get_ipython().kernel`, live `execute_result` publishing, and comms route through it."
         self.ipy.kernel = kernel
         self.ipy.displayhook.sender = kernel.iopub.send
         set_kernel(kernel)
 
     @property
-    def comm_manager(self): return get_comm_manager()
+    def comm_manager(self):
+        "Global Jupyter `CommManager` shared by the kernel."
+        return get_comm_manager()
 
-    def comm_info(self, target_name=None):
+    def comm_info(self,
+        target_name: str | None = None, # Optional comm target filter
+    ) -> dict: # Jupyter `comm_info_reply` dict with `status` and `comms`
+        "List open comms, optionally filtered by `target_name`."
         comms = {cid: {"target_name": comm.target_name} for cid, comm in self.comm_manager.comms.items()
             if target_name is None or comm.target_name == target_name}
         return {"status": "ok", "comms": comms}
 
-    def message(self, msg_type, content, buffers):
+    def message(self,
+        msg_type: str, # Comm message type (`'comm_open'`, `'comm_msg'`, `'comm_close'`)
+        content: dict, # Jupyter message content payload
+        buffers: list, # Binary buffer frames accompanying the comm message
+    ):
+        "Dispatch an incoming comm message to `self.comm_manager`."
         msg = dict(header=dict(msg_type=msg_type), content=content, buffers=buffers)
         getattr(self.comm_manager, msg_type)(None, None, msg)
 
 
-    def set_stream_sender(self, sender: Callable[[str, str], None] | None): self.capture.set_stream_sender(sender)
+    def set_stream_sender(self,
+        sender: Callable[[str, str], None] | None, # Callback `(stream_name, text)` for live output, or `None` to buffer
+    ):
+        "Set live stdout/stderr sender, or `None` to buffer stream events."
+        self.capture.set_stream_sender(sender)
 
-    def set_display_sender(self, sender: Callable[[dict], None] | None):
-        "Set live display sender; None to buffer display events."
+    def set_display_sender(self,
+        sender: Callable[[dict], None] | None, # Callback receiving display event dicts live, or `None` to buffer
+    ):
+        "Set live display sender, or `None` to buffer display events."
         self.capture.set_display_sender(sender)
 
-    def set_input_sender(self, sender: Callable[[str, bool], str]):
+    def set_input_sender(self,
+        sender: Callable[[str, bool], str], # Callback `(prompt, password) -> text` for stdin requests
+    ):
+        "Replace the stdin input callback on the shell and capture layer."
         self.request_input = sender
         self.capture.set_input_sender(sender)
 
-    def complete(self, code: str, cursor_pos: int | None = None) -> dict:
-        "Return completion matches for `code` at `cursor_pos`. Each experimental completion has a `rank` to sort by."
+    def complete(self,
+        code: str, # Source buffer to complete
+        cursor_pos: int | None = None, # Cursor offset in `code` (defaults to end of string)
+    ) -> dict: # Jupyter `complete_reply` dict with `matches`, cursor span, and ranked experimental metadata
+        "Return completion matches for `code` at `cursor_pos`, with per-match `rank` in experimental metadata."
         if cursor_pos is None: cursor_pos = len(code)
         completions = [c for c in _rectify_completions(code, self.ipy.Completer.completions(code, cursor_pos))
             if not c.text.startswith("__") or "__" in code]
@@ -292,7 +344,11 @@ class MiniShell:
         return dict(matches=[c.text for c in completions], cursor_start=start, cursor_end=end,
             metadata={experimental_completions_key: exp}, status="ok")
 
-    def inspect(self, code: str, cursor_pos: int | None = None, detail_level: int = 0) -> dict:
+    def inspect(self,
+        code: str, # Source buffer containing the expression to inspect
+        cursor_pos: int | None = None, # Cursor offset in `code` (defaults to end of string)
+        detail_level: int = 0, # IPython detail level (`0` for brief, `1` for full source)
+    ) -> dict: # Jupyter `inspect_reply` dict with `status`, `found`, `data`, and `metadata`
         "Return IPython's inspection bundle for the name at `cursor_pos`, plus signature help as `application/json`."
         if cursor_pos is None: cursor_pos = len(code)
         name = token_at_cursor(code, cursor_pos)
@@ -304,8 +360,10 @@ class MiniShell:
             bundle.setdefault("text/plain", "\n".join(s["label"] for s in sigs['signatures']))
         return dict(status="ok", found=bool(bundle), data=bundle, metadata={})
 
-    def is_complete(self, code: str) -> dict:
-        "Report completeness status and indentation for `code`."
+    def is_complete(self,
+        code: str, # Source snippet to check
+    ) -> dict: # Dict with `status` (`'complete'`, `'incomplete'`, `'invalid'`, `'unknown'`) and optional `indent`
+        "Report whether `code` is syntactically complete and its continuation indent."
         tm = getattr(self.ipy, "input_transformer_manager", None)
         if tm is None: tm = self.ipy.input_splitter
         status, indent_spaces = tm.check_complete(code)
@@ -313,22 +371,35 @@ class MiniShell:
         if status == "incomplete": reply["indent"] = " " * indent_spaces
         return reply
 
-    def history(self, hist_access_type: str, output: bool, raw: bool, session: int = 0, start: int = 0, stop=None,
-        n=None, pattern=None, unique: bool = False) -> dict:
-        "Return history entries based on `hist_access_type` query."
+    def history(self,
+        hist_access_type: str, # Query mode: `'tail'`, `'range'`, or `'search'`
+        output: bool, # Include execution output in returned tuples
+        raw: bool, # Return raw untransformed input when True
+        session: int = 0, # Session number for `'range'` queries
+        start: int = 0, # Starting line number for `'range'` queries
+        stop: int | None = None, # Exclusive stop line number for `'range'` queries
+        n: int | None = None, # Maximum entries for `'tail'` or `'search'` queries
+        pattern: str | None = None, # Glob pattern for `'search'` queries
+        unique: bool = False, # Deduplicate results for `'search'` queries
+    ) -> dict: # Jupyter `history_reply` dict with `status` and `history`
+        "Return IPython history entries matching `hist_access_type`."
         if hist_access_type == "tail": hist = self.ipy.history_manager.get_tail(n, raw=raw, output=output, include_latest=True)
         elif hist_access_type == "range": hist = self.ipy.history_manager.get_range(session, start, stop, raw=raw, output=output)
         elif hist_access_type == "search": hist = self.ipy.history_manager.search(pattern, raw=raw, output=output, n=n, unique=unique)
         else: hist = []
         return {"status": "ok", "history": list(hist)}
 
-    def debug_request(self, request: dict) -> dict:
-        "Handle a debug_request DAP message."
+    def debug_request(self,
+        request: dict, # Incoming DAP request dict
+    ) -> dict: # Dict with `response` and `events` keys
+        "Handle a Jupyter `debug_request` DAP message via `self.debugger`."
         response, events = self.debugger.process_request(request)
         return {"response": response, "events": events}
 
-    def set_env(self, env: dict[str, str | None]):
-        "Update process environment variables; None values remove the key."
+    def set_env(self,
+        env: dict[str, str | None], # Mapping of environment variable names to values, or `None` to unset
+    ):
+        "Update process environment variables in `os.environ`."
         for k, v in env.items():
             if v is None: os.environ.pop(k, None)
             else: os.environ[k] = v

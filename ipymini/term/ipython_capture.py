@@ -1,3 +1,7 @@
+"Capture IPython streams, display events, execution results, and payloads per execution."
+# - order: 2
+# - title: Output capture
+
 import contextvars, logging
 from contextlib import contextmanager
 from typing import Callable
@@ -6,11 +10,19 @@ from .display import MiniDisplayHook, MiniDisplayPublisher
 from .io import thread_local_io
 from .streams import MiniStream, coalesce_streams
 
+__all__ = ["IPythonCapture"]
+
 log = logging.getLogger("ipymini.term")
 
 
 class IPythonCapture:
-    def __init__(self, shell, request_input: Callable[[str, bool], str]):
+    "Coordinate `MiniDisplayPublisher`, `MiniDisplayHook`, and `MiniStream` capture for an IPython shell."
+
+    def __init__(self,
+        shell, # IPython `InteractiveShell` instance whose display hooks are replaced
+        request_input: Callable[[str, bool], str], # Callback `(prompt, password) -> text` for stdin requests
+    ):
+        "Install display and stream capture hooks on `shell`."
         self.shell = shell
         self.request_input = request_input
         self.display_sender = None
@@ -25,18 +37,29 @@ class IPythonCapture:
         self.stdout = MiniStream("stdout", self.stream_events, sink=self._emit_stream)
         self.stderr = MiniStream("stderr", self.stream_events, sink=self._emit_stream)
 
-    def set_stream_sender(self, sender: Callable[[str, str], None] | None):
+    def set_stream_sender(self,
+        sender: Callable[[str, str], None] | None, # Callback `(stream_name, text)` for live output, or `None` to buffer
+    ):
+        "Set or clear the live stdout/stderr sender."
         self.stream_sender = sender
         ev = None if sender is not None else self.stream_events
         self.stdout.events, self.stderr.events = ev, ev
 
-    def set_display_sender(self, sender: Callable[[dict], None] | None):
+    def set_display_sender(self,
+        sender: Callable[[dict], None] | None, # Callback receiving display event dicts live, or `None` to buffer
+    ):
+        "Set or clear the live display event sender."
         self.display_sender = sender
         if hasattr(self.shell.display_pub, "set_sender"): self.shell.display_pub.set_sender(sender)
 
-    def set_input_sender(self, sender: Callable[[str, bool], str]): self.request_input = sender
+    def set_input_sender(self,
+        sender: Callable[[str, bool], str], # Callback `(prompt, password) -> text` for stdin requests
+    ):
+        "Replace the stdin input callback."
+        self.request_input = sender
 
     def reset(self):
+        "Clear buffered display events, last result state, traceback, and stream events."
         self.shell.display_pub.events.clear()
         self.shell.displayhook.last = None
         self.shell.displayhook.last_metadata = None
@@ -45,7 +68,11 @@ class IPythonCapture:
         self.stream_events.clear()
 
     @contextmanager
-    def capture(self, *, allow_stdin: bool, silent: bool):
+    def capture(self, *,
+        allow_stdin: bool, # Allow `input()` and `getpass()` via `request_input`
+        silent: bool, # Suppress live stream and display emission while capturing
+    ):
+        "Context manager routing thread-local IO to captured streams and flushing on exit."
         display_token = self.display_live.set(not silent and self.display_sender is not None)
         stream_token = self.stream_live.set(not silent and self.stream_sender is not None)
         try:
@@ -58,12 +85,17 @@ class IPythonCapture:
             self.stream_live.reset(stream_token)
             self.display_live.reset(display_token)
 
-    def consume_payload(self) -> list[dict]:
+    def consume_payload(self) -> list[dict]: # Deduplicated payload entries from the shell's `payload_manager`
+        "Read and clear IPython's payload list, keeping only the newest `set_next_input` entry."
         payload = self.shell.payload_manager.read_payload()
         self.shell.payload_manager.clear_payload()
         return self._dedupe_set_next_input(payload)
 
-    def snapshot(self, *, result=None, result_metadata=None) -> dict:
+    def snapshot(self, *,
+        result=None, # Optional override for the formatted result MIME bundle
+        result_metadata=None, # Optional override for the result metadata dict
+    ) -> dict: # Dict with `streams`, `display`, `result`, and `result_metadata`
+        "Collect buffered streams, display events, and execution result into a reply snapshot."
         streams = [] if self.stream_sender is not None else coalesce_streams(self.stream_events)
         display_events = [] if self.display_sender is not None else list(self.shell.display_pub.events)
         if result is None: result = self.shell.displayhook.last

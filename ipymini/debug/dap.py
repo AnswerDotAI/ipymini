@@ -1,3 +1,10 @@
+"""Debug Adapter Protocol (DAP) handler backed by `debugpy` and `kernmini`'s `DapClient`.
+
+Metadata commands (`configurationDone`, `debugInfo`, `dumpCell`, `inspectVariables`, `modules`, and `source`) run locally without starting `debugpy`. Calling `attach` or other stepping commands starts a localhost `debugpy` listener on demand and connects `DapClient`.
+"""
+# - order: 1
+# - title: DAP debugger
+
 import logging, os, socket, sys, threading
 
 from fastcore.basics import nested_idx
@@ -6,6 +13,8 @@ from IPython.core import getipython as _getipython_mod
 from kernmini._native import DapClient
 
 from .cells import DEBUG_HASH_SEED, debug_cell_filename, debug_tmp_directory
+
+__all__ = ["Debugger"]
 
 
 def _safe_repr(o, max_len=200):
@@ -17,8 +26,16 @@ log = logging.getLogger("ipymini.debug")
 
 
 class Debugger:
-    def __init__(self, event_callback=None, *, kernel_modules=None, debug_just_my_code=False, filter_internal_frames=True):
-        "Initialize DAP handler and debugpy client state."
+    "Jupyter Debug Adapter Protocol (DAP) handler backed by `debugpy` and `kernmini`'s `DapClient`."
+
+    def __init__(self,
+        event_callback=None, # Optional callable receiving DAP event dicts live; otherwise events queue per request
+        *,
+        kernel_modules: list[str] | None = None, # Internal file paths excluded from stepping when `filter_internal_frames=True`
+        debug_just_my_code: bool = False, # True to exclude stdlib frames; False adds `DebugStdLib`
+        filter_internal_frames: bool = True, # True to attach path exclusion rules for `kernel_modules`
+    ):
+        "Initialize DAP handler and lazy `debugpy` client state."
         self.events = []
         self.event_callback = event_callback
         self.client = DapClient(self._handle_event)
@@ -74,8 +91,10 @@ class Debugger:
         if self.event_callback: self.event_callback(msg)
         else: self.events.append(msg)
 
-    def process_request(self, request: dict) -> tuple[dict, list]:
-        "Handle a DAP request and return response plus queued events."
+    def process_request(self,
+        request: dict, # Incoming DAP request dict containing `command`, optional `seq`, and `arguments`
+    ) -> tuple[dict, list]: # `(response, events)` pair for the Jupyter `debug_reply` and queued DAP events
+        "Dispatch a DAP `request` locally or through `debugpy` and return its response plus queued events."
         self.events = []
         command = request.get("command")
         if not isinstance(command, str) or not command: return self._fail(request, "missing command"), self.events
@@ -127,7 +146,7 @@ class Debugger:
         self._restore_cleanup_transforms()
 
     def trace_current_thread(self):
-        "Enable debugpy tracing on the current thread if needed."
+        "Enable `debugpy` tracing on the current thread if an attach session is active and not yet traced."
         if not self.started: return
         thread_id = threading.get_ident()
         if thread_id in self.traced_threads: return

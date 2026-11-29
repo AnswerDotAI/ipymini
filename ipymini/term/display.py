@@ -1,3 +1,14 @@
+"""Display publisher, displayhook, and IPython display patches for ipymini.
+
+Importing this module applies three IPython `@patch` overrides used by `ipymini`, `dialoghelper`, and `clikernel`:
+
+- `DisplayFormatter.format`: preserves `full=True` display metadata via `full_metadata`.
+- `DisplayObject.__repr__`: formats a compact type-and-value summary instead of `<DisplayObject object>`.
+- `TextDisplayObject.__init__`: accepts `PurePath` values and avoids IPython's implicit URL or file fetching for string `data`.
+"""
+# - order: 1
+# - title: Display publisher and patches
+
 import contextvars, sys
 
 from pathlib import PurePath
@@ -8,8 +19,109 @@ from IPython.display import DisplayObject, TextDisplayObject
 from fastcore.basics import patch
 from fastcore.xtras import truncstr
 
+__all__ = ["MiniDisplayPublisher", "MiniDisplayHook", "full_metadata"]
 
-def full_metadata(obj, metadata):
+
+class MiniDisplayPublisher(DisplayPublisher):
+    "IPython `DisplayPublisher` that streams display events live or buffers them for snapshots."
+
+    def __init__(self,
+        sender=None, # Optional callable receiving each display or clear_output event dict when live
+        live_var=None, # Optional `ContextVar[bool]` toggling live emission vs buffering
+    ):
+        "Initialize display publisher with optional live `sender` and `live_var` gate."
+        super().__init__()
+        self.events = []
+        self.sender = sender
+        self.live_var = live_var
+
+    def set_sender(self,
+        sender, # Callable receiving event dicts, or `None` to buffer events
+    ):
+        "Set or clear the live display event sender."
+        self.sender = sender
+
+    def publish(self,
+        data: dict, # MIME-type keyed display bundle
+        metadata: dict | None = None, # Optional MIME-type keyed metadata
+        transient: dict | None = None, # Optional transient display fields such as `display_id`
+        update: bool = False, # True to emit an `update_display_data` event instead of `display_data`
+        **kwargs,
+    ):
+        "Emit a display event live when active, or append it to `self.events`."
+        buffers = kwargs.get("buffers")
+        event = dict(type="display", data=data, metadata=metadata or {}, transient=transient or {}, update=bool(update), buffers=buffers)
+        live = self.live_var.get() if self.live_var is not None else False
+        if self.sender is not None and live: self.sender(event)
+        else: self.events.append(event)
+
+    def clear_output(self,
+        wait: bool = False, # Wait for new output before clearing
+    ):
+        "Emit a `clear_output` event live when active, or append it to `self.events`."
+        event = {"type": "clear_output", "wait": bool(wait)}
+        live = self.live_var.get() if self.live_var is not None else False
+        if self.sender is not None and live: self.sender(event)
+        else: self.events.append(event)
+
+
+class MiniDisplayHook(DisplayHook):
+    "IPython `DisplayHook` that publishes each result when bound to a kernel and retains the last result in ContextVars."
+
+    sender = None
+
+    # ContextVars so concurrent callbacks cannot read or clobber an execution's result
+    _last = contextvars.ContextVar("ipymini.dh_last", default=None)
+    _last_metadata = contextvars.ContextVar("ipymini.dh_last_metadata", default=None)
+    _last_execution_count = contextvars.ContextVar("ipymini.dh_last_execution_count", default=None)
+
+    @property
+    def last(self):
+        "Most recent formatted result MIME bundle in the current context."
+        return self._last.get()
+    @last.setter
+    def last(self, v): self._last.set(v)
+
+    @property
+    def last_metadata(self):
+        "Most recent result metadata dict in the current context."
+        return self._last_metadata.get()
+    @last_metadata.setter
+    def last_metadata(self, v): self._last_metadata.set(v)
+
+    @property
+    def last_execution_count(self):
+        "Execution count recorded for the most recent result in the current context."
+        return self._last_execution_count.get()
+    @last_execution_count.setter
+    def last_execution_count(self, v): self._last_execution_count.set(v)
+
+    def write_output_prompt(self):
+        "Record the active execution count before formatting output."
+        self.last_execution_count = self.exec_result.execution_count if self.exec_result is not None else self.prompt_count
+
+    def write_format_data(self,
+        format_dict: dict, # Formatted MIME bundle for the execution result
+        md_dict: dict | None = None, # Optional MIME metadata dict
+    ):
+        "Store formatted output in ContextVars and emit `execute_result` when `sender` is bound."
+        self.last = format_dict
+        self.last_metadata = md_dict or {}
+        if self.sender is not None:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            self.sender("execute_result", content=dict(data=format_dict, metadata=self.last_metadata, execution_count=self.last_execution_count))
+
+    def finish_displayhook(self):
+        "Mark the displayhook inactive at the end of a display cycle."
+        self._is_active = False
+
+
+def full_metadata(
+    obj, # Displayed Python object inspected for a truthy `.full` attribute
+    metadata: dict, # Base display metadata dict
+) -> dict: # Metadata dict with `full=True` merged when `obj.full` is truthy
+    "Attach `'full': True` to `metadata` when `obj` has a truthy `full` attribute."
     return {**metadata, "full": True} if getattr(obj, "full", False) else metadata
 
 
@@ -35,70 +147,3 @@ def __init__(self:TextDisplayObject, data=None, url=None, filename=None, metadat
     elif self.metadata is None: self.metadata = {}
     self.reload()
     self._check_data()
-
-
-class MiniDisplayPublisher(DisplayPublisher):
-    def __init__(self, sender=None, live_var=None):
-        "Collect display_pub events for IOPub."
-        super().__init__()
-        self.events = []
-        self.sender = sender
-        self.live_var = live_var
-
-    def set_sender(self, sender):
-        "Set live display sender."
-        self.sender = sender
-
-    def publish(self, data, metadata=None, transient=None, update=False, **kwargs):
-        "Record display data/update for later emission."
-        buffers = kwargs.get("buffers")
-        event = dict(type="display", data=data, metadata=metadata or {}, transient=transient or {}, update=bool(update), buffers=buffers)
-        live = self.live_var.get() if self.live_var is not None else False
-        if self.sender is not None and live: self.sender(event)
-        else: self.events.append(event)
-
-    def clear_output(self, wait: bool = False):
-        event = {"type": "clear_output", "wait": bool(wait)}
-        live = self.live_var.get() if self.live_var is not None else False
-        if self.sender is not None and live: self.sender(event)
-        else: self.events.append(event)
-
-
-class MiniDisplayHook(DisplayHook):
-    "Publish each result when bound to a kernel; retain the last result for standalone capture."
-
-    sender = None
-
-    # ContextVars so concurrent callbacks cannot read or clobber an execution's result
-    _last = contextvars.ContextVar("ipymini.dh_last", default=None)
-    _last_metadata = contextvars.ContextVar("ipymini.dh_last_metadata", default=None)
-    _last_execution_count = contextvars.ContextVar("ipymini.dh_last_execution_count", default=None)
-
-    @property
-    def last(self): return self._last.get()
-    @last.setter
-    def last(self, v): self._last.set(v)
-
-    @property
-    def last_metadata(self): return self._last_metadata.get()
-    @last_metadata.setter
-    def last_metadata(self, v): self._last_metadata.set(v)
-
-    @property
-    def last_execution_count(self): return self._last_execution_count.get()
-    @last_execution_count.setter
-    def last_execution_count(self, v): self._last_execution_count.set(v)
-
-    def write_output_prompt(self):
-        self.last_execution_count = self.exec_result.execution_count if self.exec_result is not None else self.prompt_count
-
-    def write_format_data(self, format_dict, md_dict=None):
-        "Capture formatted output from displayhook."
-        self.last = format_dict
-        self.last_metadata = md_dict or {}
-        if self.sender is not None:
-            sys.stdout.flush()
-            sys.stderr.flush()
-            self.sender("execute_result", content=dict(data=format_dict, metadata=self.last_metadata, execution_count=self.last_execution_count))
-
-    def finish_displayhook(self): self._is_active = False

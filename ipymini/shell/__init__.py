@@ -1,3 +1,5 @@
+"IPython shell adapter and Jupyter comm integration for ipymini."
+
 from importlib.metadata import PackageNotFoundError, version
 
 from .comms import IpyminiComm, get_comm_manager, set_kernel
