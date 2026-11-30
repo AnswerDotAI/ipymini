@@ -8,6 +8,6 @@ Launch via `ipymini -f <connection_file>` (or `run_kernel(connection_file)` in P
 __version__ = "0.1.31"
 
 from kernmini import sidecar, subshell
-from .kernel import run_kernel
+from .kernel import *
 
 __all__ = ["__version__", "run_kernel", "sidecar", "subshell"]
