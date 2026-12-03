@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.31
+
+### New Features
+
+- Display only top-level expressions under ast_node_interactivity='all' ([#59](https://github.com/AnswerDotAI/ipymini/pull/59)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.30
 
 ### New Features
