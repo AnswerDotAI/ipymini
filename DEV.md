@@ -32,7 +32,7 @@ The executable requests process-group ownership. On POSIX this isolates the kern
 
 The Rust engine validates and queues the request, publishes `busy` and `execute_input`, then calls `MiniShell.execute` with an execution-scoped context. The PyO3 adapter installs live stream, display, and input senders on each shell and stores the current Rust `ExecutionContext` in a Python ContextVar.
 
-`MiniShell.execute` runs the cell through IPython's `run_cell_async`. Its execution context resets capture state and binds this shell's IPython instance, stdout, stderr, input, and display hooks. The display hook publishes each expression result through kernmini as it occurs, including multiple results with `ast_node_interactivity='all'`. The returned snapshot supplies errors, user expressions, and payload; kernmini publishes the reply before `idle`. Standalone shells without a bound kernel retain the last result in their snapshot.
+`MiniShell.execute` runs the cell through IPython's `run_cell_async`. Its execution context resets capture state and binds this shell's IPython instance, stdout, stderr, input, and display hooks. The display hook publishes each expression result through kernmini as it occurs, including multiple top-level expression results with `ast_node_interactivity='all'` (expressions inside loops and blocks stay silent). The returned snapshot supplies errors, user expressions, and payload; kernmini publishes the reply before `idle`. Standalone shells without a bound kernel retain the last result in their snapshot.
 
 Every shell enables fastcore's `enable_async_magics` when it's created, so IPython awaits a coroutine that a line or cell magic returns.
 
@@ -60,7 +60,7 @@ Operations run their synchronous user code inside `kernmini.user_code()`. An int
 
 Expression results, `display(obj)` and display updates carry `full: true` in their output metadata when `obj.full` is truthy. This includes `doc()` results, which are fastcore `FullString` values. `PrettyString` changes display only and remains compactable. The formatter retains the object's MIME data and other metadata. Plain values keep their existing metadata.
 
-Importing `term.display` installs these defaults on IPython's formatter. It also gives display objects content-bearing reprs and treats positional strings in text displays as literal data; use `url=` or `filename=` to load content. Clikernel imports this module for ordinary ipykernel too.
+Importing `term.display` installs these defaults on IPython's formatter. It also gives display objects content-bearing reprs and treats positional strings in text displays as literal data; use `url=` or `filename=` to load content.
 
 The adapter's input callback crosses into Rust, which sends `input_request` to the correct client and blocks only the calling Python thread until `input_reply`. An interrupt completes the request with `KeyboardInterrupt`.
 

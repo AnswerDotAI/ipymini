@@ -5,7 +5,7 @@
 # - order: 1
 # - title: MiniShell
 
-import asyncio, json, logging, os, sys, threading, traceback, warnings
+import ast, asyncio, json, logging, os, sys, threading, traceback, warnings
 from importlib.metadata import PackageNotFoundError, version
 from contextlib import contextmanager
 from typing import Callable
@@ -106,6 +106,19 @@ def _share_history(shell, parent):
     shell.init_user_ns()
 
 
+def _patch_all_interactivity(shell):
+    "Make `ast_node_interactivity='all'` display top-level expressions only, keeping loops and blocks silent."
+    if getattr(shell.run_ast_nodes, '_ipymini_all', False): return
+    run = shell.run_ast_nodes
+    async def run_ast_nodes(nodelist, cell_name, interactivity='last_expr', **kwargs):
+        if interactivity != 'all': return await run(nodelist, cell_name, interactivity, **kwargs)
+        for n in nodelist:
+            if await run([n], cell_name, 'last' if isinstance(n, ast.Expr) else 'none', **kwargs): return True
+        return False
+    run_ast_nodes._ipymini_all = True
+    shell.run_ast_nodes = run_ast_nodes
+
+
 class MiniShell:
     "IPython `InteractiveShell` adapter exposing async execution, completion, inspection, history, comms, and DAP debugging."
 
@@ -126,6 +139,7 @@ class MiniShell:
             if InteractiveShell.initialized() and user_ns is InteractiveShell.instance().user_ns:
                 _share_history(self.ipy, InteractiveShell.instance())
         enable_async_magics(self.ipy)
+        _patch_all_interactivity(self.ipy)
         use_jedi = _env_flag("IPYMINI_USE_JEDI")
         if use_jedi is not None: self.ipy.Completer.use_jedi = use_jedi
         # IPython's `provisionalcompleter()` swaps the process's warning filters. Completions on two subshell threads would race.

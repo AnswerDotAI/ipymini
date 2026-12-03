@@ -11,6 +11,7 @@ async def test_rich_output_and_payloads(tmp_path):
 FullString(str(1+1))
 None
 def f(): ...
+for i in range(2): i + 10
 display(HTML('<b>hello</b>'))
 print('out', end='')
 PrettyString(str(4-3))'''
