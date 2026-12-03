@@ -5,7 +5,7 @@ Launch via `ipymini -f <connection_file>` (or `run_kernel(connection_file)` in P
 # - order: 1
 # - title: Package entry points
 
-__version__ = "0.1.31"
+__version__ = "0.1.32"
 
 from kernmini import sidecar, subshell
 from .kernel import *
