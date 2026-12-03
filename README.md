@@ -12,6 +12,7 @@ Having said all that, we have been working on this and testing it for ~6 months 
 
 - Keep the Jupyter engine in Rust and Python language semantics in IPython.
 - Match `ipykernel` behavior where it matters (IOPub ordering, message shapes, history, inspect, etc.).
+- Treat `ast_node_interactivity = 'all'` as top-level expressions only, so loops and blocks stay silent.
 - Use IPython instead of re‑implementing Python semantics.
 - Expand protocol‑level tests (IOPub, interrupts, completions, etc.) to approach upstream parity.
 
