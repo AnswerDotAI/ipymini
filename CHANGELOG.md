@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.32
+
+### New Features
+
+- Add guarded execute hook and MRO display type_metadata ([#60](https://github.com/AnswerDotAI/ipymini/pull/60)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.31
 
 ### New Features
