@@ -51,6 +51,37 @@ child_task = asyncio.create_task(child_later())
                         assert messages[-1]['msg_type'] == 'status' and messages[-1]['content']['execution_state'] == 'idle'
                     await kc.exec_ok('1+1', subshell_id=failing)
             finally: await kc.ctl.delete_subshell(subshell_id=extra)
+
+            await kc.exec_ok("""import ast, contextvars
+from contextlib import contextmanager
+_in_guard = contextvars.ContextVar('test_in_guard', default=False)
+guard_depth = 0
+@contextmanager
+def _guard(tree):
+    global guard_depth
+    if any(isinstance(n, ast.Call) and getattr(n.func, 'id', None) == 'forbidden' for n in ast.walk(tree)):
+        raise PermissionError('forbidden AST node')
+    tok = _in_guard.set(True)
+    guard_depth += 1
+    try: yield
+    finally: guard_depth -= 1; _in_guard.reset(tok)
+get_ipython().exec_guard = _guard""")
+            await kc.exec_ok("get_ipython().ast_node_interactivity = 'all'", subshell_id=sid)
+            r_ast = await kc.reply('ast_early = 1\nforbidden()', subshell_id=sid, metadata={'guarded': True})
+            assert r_ast['content']['status'] == 'error' and r_ast['content']['ename'] == 'PermissionError'
+            assert await kc.eval_expr("'ast_early' not in globals()") is True
+            guarded_wait = kc.reply("sub_loop = asyncio.get_running_loop()\nguard_gate = asyncio.Event()\nprint('guard-awaiting', flush=True)\nawait guard_gate.wait()\nif _in_guard.get(): raise PermissionError('denied while guarded')", subshell_id=sid, metadata={'guarded': True})
+            await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'guard-awaiting' in m['content']['text'])
+            human = kc.reply("assert not _in_guard.get()\nsub_loop.call_soon_threadsafe(guard_gate.set)")
+            (rg, _), (rh, _) = await gather_outputs(kc, guarded_wait, human)
+            assert rh['content']['status'] == 'ok' and rg['content']['status'] == 'error' and rg['content']['ename'] == 'PermissionError'
+            interrupted = kc.reply("print('guard-interrupt', flush=True)\nawait asyncio.Event().wait()", metadata={'guarded': True})
+            await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'guard-interrupt' in m['content']['text'])
+            await kc.interrupt()
+            rep = await interrupted
+            assert rep['content']['ename'] == 'KeyboardInterrupt'
+            await kc.iopub_drain(parent_id(rep))
+            await kc.exec_ok("assert guard_depth == 0 and not _in_guard.get()")
         finally: await kc.ctl.delete_subshell(subshell_id=sid)
 
 

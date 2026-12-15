@@ -2,7 +2,7 @@
 
 Importing this module applies three IPython `@patch` overrides used by `ipymini`, `dialoghelper`, and `clikernel`:
 
-- `DisplayFormatter.format`: preserves `full=True` display metadata via `full_metadata`.
+- `DisplayFormatter.format`: preserves `full=True` display metadata via `full_metadata` and merges configured MRO `type_metadata`.
 - `DisplayObject.__repr__`: formats a compact type-and-value summary instead of `<DisplayObject object>`.
 - `TextDisplayObject.__init__`: accepts `PurePath` values and avoids IPython's implicit URL or file fetching for string `data`.
 """
@@ -19,7 +19,7 @@ from IPython.display import DisplayObject, TextDisplayObject
 from fastcore.basics import patch
 from fastcore.xtras import truncstr
 
-__all__ = ["MiniDisplayPublisher", "MiniDisplayHook", "full_metadata"]
+__all__ = ["MiniDisplayPublisher", "MiniDisplayHook", "full_metadata", "type_metadata"]
 
 
 class MiniDisplayPublisher(DisplayPublisher):
@@ -107,12 +107,29 @@ def full_metadata(obj, metadata: dict) -> dict:
     return {**metadata, "full": True} if getattr(obj, "full", False) else metadata
 
 
-_previous_format = DisplayFormatter.format
+type_metadata: dict[str, dict[str, dict]] = {}
+
+
+def _apply_type_metadata(obj, data: dict, metadata: dict) -> dict:
+    if not type_metadata: return metadata
+    merged = None
+    for cls in reversed(type(obj).__mro__):
+        extra = type_metadata.get(f"{cls.__module__}.{cls.__qualname__}")
+        if not extra: continue
+        for mime, md in extra.items():
+            if mime not in data: continue
+            if merged is None: merged = dict(metadata)
+            merged[mime] = {**(merged.get(mime) or {}), **md}
+    return metadata if merged is None else merged
+
+
+_previous_format = getattr(DisplayFormatter.format, "_ipymini_prev", DisplayFormatter.format)
 
 @patch
 def format(self:DisplayFormatter, obj, include=None, exclude=None):
     data,meta = _previous_format(self, obj, include=include, exclude=exclude)
-    return data,full_metadata(obj, meta)
+    return data, _apply_type_metadata(obj, data, full_metadata(obj, meta))
+DisplayFormatter.format._ipymini_prev = _previous_format
 
 @patch
 def __repr__(self:DisplayObject):
