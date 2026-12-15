@@ -7,7 +7,7 @@
 
 import ast, asyncio, json, logging, os, sys, threading, traceback, warnings
 from importlib.metadata import PackageNotFoundError, version
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Callable
 
 # Ensure debugpy avoids sys.monitoring mode, which can stall kernel threads.
@@ -106,15 +106,32 @@ def _share_history(shell, parent):
     shell.init_user_ns()
 
 
+def _exec_guard(shell):
+    kernel = getattr(shell, "kernel", None)
+    if not (kernel and (kernel.get_parent() or {}).get("metadata", {}).get("guarded")): return None
+    main = InteractiveShell.instance() if InteractiveShell.initialized() else shell
+    return getattr(main, "exec_guard", None)
+
+
 def _patch_all_interactivity(shell):
-    "Make `ast_node_interactivity='all'` display top-level expressions only, keeping loops and blocks silent."
+    "Make `ast_node_interactivity='all'` display top-level expressions only, keeping loops and blocks silent, and enter an optional guard on marked executes."
     if getattr(shell.run_ast_nodes, '_ipymini_all', False): return
     run = shell.run_ast_nodes
     async def run_ast_nodes(nodelist, cell_name, interactivity='last_expr', **kwargs):
-        if interactivity != 'all': return await run(nodelist, cell_name, interactivity, **kwargs)
-        for n in nodelist:
-            if await run([n], cell_name, 'last' if isinstance(n, ast.Expr) else 'none', **kwargs): return True
-        return False
+        guard = _exec_guard(shell) if nodelist else None
+        ctx = guard(ast.Module(body=nodelist, type_ignores=[])) if guard is not None else nullcontext()
+        entered = False
+        try:
+            with ctx:
+                entered = True
+                if interactivity != 'all': return await run(nodelist, cell_name, interactivity, **kwargs)
+                for n in nodelist:
+                    if await run([n], cell_name, 'last' if isinstance(n, ast.Expr) else 'none', **kwargs): return True
+                return False
+        except PermissionError as e:
+            if res := kwargs.get('result'): setattr(res, 'error_in_exec' if entered else 'error_before_exec', e)
+            shell.showtraceback((type(e), e, None))
+            return True
     run_ast_nodes._ipymini_all = True
     shell.run_ast_nodes = run_ast_nodes
 

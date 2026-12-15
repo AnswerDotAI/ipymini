@@ -25,6 +25,17 @@ PrettyString(str(4-3))'''
         assert 'hello' in iopub_msgs(outputs, 'display_data')[0]['content']['data']['text/html']
         assert stream_text(outputs) == 'out'
 
+        await kc.exec_ok('''from ipymini.term.display import type_metadata
+class _ProseTable:
+    full = True
+    def _repr_html_(self): return '<table><tr><td>1</td></tr></table>'
+class _ProseSub(_ProseTable): pass
+type_metadata[f'{_ProseTable.__module__}.{_ProseTable.__qualname__}'] = {'text/html': {'prose': True}, 'text/markdown': {'unused': True}}''')
+        _, outputs = await kc.exec_ok('_ProseSub()\nHTML("<table><tr><td>layout</td></tr></table>")')
+        md_sub, md_html = [m['content']['metadata'] for m in iopub_msgs(outputs, 'execute_result')]
+        assert md_sub == {'full': True, 'text/html': {'prose': True}}
+        assert 'prose' not in md_html.get('text/html', {})
+
         await kc.exec_ok(f'''from pathlib import Path
 from IPython.display import Markdown
 p = Path({str(tmp_path/'display.md')!r})
