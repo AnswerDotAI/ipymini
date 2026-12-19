@@ -13,6 +13,7 @@ def shout(s:str):
     "Upper-case `s`"
     print("shouting")
     return s.upper()
+def bail(): raise SystemExit("stop")
 '''
 
 
@@ -47,6 +48,8 @@ async def test_schemas_call_and_eval():
         assert _result(out)["text/plain"] == "HI"
         reply, _ = await _op(kc, call=dict(name="nope", args={}))
         assert reply["status"] == "error"
+        reply, _ = await _op(kc, call=dict(name="bail", args={}))
+        assert reply["status"] == "error" and reply["ename"] == "SystemExit"
 
         # `eval` gives a `user_expressions` record per expression, with the value's type in its metadata. `full` marks results not to truncate. Images and media bytes are base64.
         _, out = await _op(kc, eval=["shout('x')", "FullString('f')", "PrettyString('p')", "Image.new('RGB', (1, 1))", "pdf", "b'hi'", "undefined_name"])

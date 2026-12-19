@@ -17,8 +17,9 @@ async def test_interrupts_stop_user_code_and_allow_recovery():
         cases = [('import time; time.sleep(30)', 'manager'), ('import asyncio; await asyncio.Event().wait()', 'signal'),
             ('import asyncio; await asyncio.Event().wait()', 'signal'), ('while True: pass', 'control')]
         for code, route in cases:
-            cell = kc.reply(code)
-            await wait_status(kc, 'busy')
+            mid = kc.new_msg_id()
+            cell = kc.reply(code, msg_id=mid)
+            await wait_status(kc, 'busy', mid)
             if route == 'signal': os.kill(kernel_pid(km), signal.SIGINT)
             elif route == 'manager': await km.interrupt_kernel()
             else: await kc.interrupt()
@@ -51,7 +52,29 @@ while True: time.sleep(1)
         await _interrupted(kc, cell)
 
         await kc.exec_ok('get_ipython().input_transformers_cleanup.append(lambda lines: time.sleep(0.5) or lines)')
-        cell = kc.reply('while True: pass')
-        await wait_status(kc, 'busy')
+        mid = kc.new_msg_id()
+        cell = kc.reply('while True: pass', msg_id=mid)
+        await wait_status(kc, 'busy', mid)
         await kc.interrupt()
         await _interrupted(kc, cell)
+
+        # Async kernel operations (`ops.py`) and formatted display (`ZMQInteractiveShell.user_code`) stay interruptible.
+        await kc.exec_ok("""get_ipython().input_transformers_cleanup.pop()
+class _SlowRepr:
+    def __repr__(self):
+        print('repr-ready', flush=True)
+        time.sleep(30)
+        return 'slow'
+async def _slow_async_op():
+    await asyncio.sleep(0)
+    print('op-ready', flush=True)
+    time.sleep(30)""")
+        for marker, req in [
+            ('repr-ready', lambda: kc.reply('_SlowRepr()')),
+            ('op-ready', lambda: kc.reply('', store_history=False, metadata={'call': {'name': '_slow_async_op', 'args': {}}})),
+        ]:
+            cell = req()
+            await wait_iopub(kc, printed(marker))
+            await kc.interrupt()
+            await _interrupted(kc, cell)
+        await kc.exec_ok('41+1')

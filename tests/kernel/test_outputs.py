@@ -3,9 +3,7 @@ from ..aclient import *
 
 
 async def test_rich_output_and_payloads(tmp_path):
-    env = profile_env(tmp_path, 'c = get_config()\nc.InteractiveShell.display_page = False\n')
-    env['KERNMINI_IOPUB_QMAX'] = '1'
-    async with mini_kernel(extra_env=env) as (_, kc):
+    async with mini_kernel(extra_env={'KERNMINI_IOPUB_QMAX': '1'}) as (_, kc):
         await kc.exec_ok("from IPython.display import display, HTML, clear_output\nget_ipython().ast_node_interactivity = 'all'")
         code = '''from fastcore.basics import FullString, PrettyString
 FullString(str(1+1))
@@ -30,11 +28,22 @@ class _ProseTable:
     full = True
     def _repr_html_(self): return '<table><tr><td>1</td></tr></table>'
 class _ProseSub(_ProseTable): pass
+class _AmbiguousBool:
+    def __bool__(self): raise ValueError('ambiguous truth value')
+class _DfLike:
+    full = _AmbiguousBool()
+    def _repr_html_(self): return '<table><tr><td>df</td></tr></table>'
+class _FalsyErr(Exception):
+    def __bool__(self): return False
 type_metadata[f'{_ProseTable.__module__}.{_ProseTable.__qualname__}'] = {'text/html': {'prose': True}, 'text/markdown': {'unused': True}}''')
-        _, outputs = await kc.exec_ok('_ProseSub()\nHTML("<table><tr><td>layout</td></tr></table>")')
-        md_sub, md_html = [m['content']['metadata'] for m in iopub_msgs(outputs, 'execute_result')]
+        _, outputs = await kc.exec_ok('_ProseSub()\nHTML("<table><tr><td>layout</td></tr></table>")\n_DfLike()')
+        md_sub, md_html, md_df = [m['content']['metadata'] for m in iopub_msgs(outputs, 'execute_result')]
         assert md_sub == {'full': True, 'text/html': {'prose': True}}
         assert 'prose' not in md_html.get('text/html', {})
+        assert 'full' not in md_df
+        r_falsy, _ = await kc.exec_drain("ue_ran = False\nraise _FalsyErr('nope')", user_expressions={'x': "globals().__setitem__('ue_ran', True)"})
+        assert r_falsy['content']['status'] == 'error' and r_falsy['content']['ename'] == '_FalsyErr'
+        assert await kc.eval_expr('ue_ran') is False
 
         await kc.exec_ok(f'''from pathlib import Path
 from IPython.display import Markdown
@@ -86,20 +95,19 @@ print('after')"""
         assert [p['text'] for p in reply['content']['payload'] if p['source'] == 'set_next_input'] == ['second']
         reply, _ = await kc.exec_ok("pm = get_ipython().payload_manager\npm.write_payload({'source': 'one'}, single=False)\npm.write_payload({'source': 'two'}, single=False)")
         assert [p['source'] for p in reply['content']['payload']] == ['one', 'two']
-        reply, _ = await kc.exec_ok('print?')
-        assert any(p['source'] == 'page' for p in reply['content']['payload'])
-        await kc.exec_ok('get_ipython().display_page = True')
         reply, outputs = await kc.exec_ok('print?')
         assert not any(p['source'] == 'page' for p in reply['content']['payload'])
-        assert iopub_msgs(outputs, 'display_data')
+        displays = iopub_msgs(outputs, 'display_data')
+        assert displays and 'print' in displays[0]['content']['data']['text/plain']
 
 
 @pytest.mark.slow
 async def test_inline_figure():
     pytest.importorskip('matplotlib')
     async with mini_kernel() as (_, kc):
+        await kc.exec_ok("import sys; assert 'matplotlib' not in sys.modules")
         _, outputs = await kc.exec_ok('from PIL import Image\nImage.new("RGB", (10, 10), "red")')
         assert 'image/png' in iopub_msgs(outputs, 'execute_result')[0]['content']['data']
-        _, outputs = await kc.exec_ok('import matplotlib.pyplot as plt\nplt.plot([1, 2, 3], [1, 4, 9]);\nplt.gcf()', timeout=20)
+        _, outputs = await kc.exec_ok('import matplotlib.pyplot as plt\nplt.plot([1, 2, 3], [1, 4, 9])', timeout=20)
         displays = iopub_msgs(outputs, 'display_data')
         assert any('image/png' in m['content']['data'] or 'image/svg+xml' in m['content']['data'] for m in displays)

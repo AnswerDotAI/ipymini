@@ -13,6 +13,17 @@ async def test_interactive_input_and_recovery():
         assert reply['content']['status'] == 'ok'
         await kc.iopub_drain(parent_id(reply))
 
+        # Buffered stream text without a trailing newline must flush before blocking on stdin.
+        cell = kc.reply("print('Question?', end=''); ans = input()", allow_stdin=True)
+        prompt_out = await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'Question?' in m['content']['text'])
+        assert prompt_out['content']['text'] == 'Question?'
+        await kc.jmsgq.get('stdin', timeout=3)
+        await kc.input_reply('yes')
+        reply = await cell
+        assert reply['content']['status'] == 'ok'
+        await kc.iopub_drain(parent_id(reply))
+        await kc.exec_ok("assert ans == 'yes'")
+
         cell = kc.reply("import getpass; password = getpass.getpass('Password: ')", allow_stdin=True)
         request = await kc.jmsgq.get('stdin', timeout=3)
         assert request['content']['password']

@@ -1,37 +1,38 @@
-"Stream buffering and coalescing for live emission or snapshot capture."
-# - order: 3
+"Line-buffered live stream adapter for kernel stdout and stderr."
+# - order: 2
 # - title: Stream buffering
 
-from itertools import groupby
+import threading
 from typing import Callable
 
-__all__ = ["MiniStream", "coalesce_streams"]
+__all__ = ["MiniStream"]
 
 
 class MiniStream:
-    "File-like stream that line-buffers live output to a `sink` and optionally records chunks in `events`."
+    "File-like stream that line-buffers live output to a kernel `sink`."
 
     def __init__(self,
         name: str, # Stream name, typically `'stdout'` or `'stderr'`
-        events: list[dict] | None, # Mutable event list appended on write, or `None` when streaming live only
-        sink: Callable[[str, str], None] | None = None, # Optional live callback `(name, text)` flushed on newline or `flush()`
+        sink: Callable[[str, str], None], # Live callback `(name, text)` flushed on newline or `flush()`
     ):
-        "Initialize stream buffer for `name` targeting `events` and/or `sink`."
+        "Initialize a line-buffered stream for `name` targeting `sink`."
         self.name = name
-        self.events = events
         self.sink = sink
         self.buffer = []
+        self._lock = threading.Lock()
 
     def write(self, value) -> int:
-        "Write `value` (text, bytes, or coerced via `str`; `None` or empty is a no-op) to the live line buffer and/or `events` list, returning character count."
+        "Write `value` (text, bytes, or coerced via `str`; `None` or empty is a no-op) to the live line buffer, returning character count."
         if value is None: return 0
         if isinstance(value, bytes): text = value.decode(errors="replace")
         elif isinstance(value, str): text = value
         else: text = str(value)
         if not text: return 0
-        if self.sink is not None: self._emit_live(text)
-        if self.events is None: return len(text)
-        self.events.append({"name": self.name, "text": text})
+        flush_text = None
+        with self._lock:
+            self.buffer.append(text)
+            if text.endswith("\n"): flush_text, self.buffer = "".join(self.buffer), []
+        if flush_text: self.sink(self.name, flush_text)
         return len(text)
 
     def writelines(self, lines) -> int:
@@ -42,23 +43,9 @@ class MiniStream:
 
     def flush(self):
         "Flush any buffered text to `sink`."
-        if self.sink is None or not self.buffer: return
-        text, self.buffer = "".join(self.buffer), []
+        with self._lock:
+            if not self.buffer: return
+            text, self.buffer = "".join(self.buffer), []
         self.sink(self.name, text)
 
     def isatty(self) -> bool: return False
-
-    def _emit_live(self, text: str):
-        self.buffer.append(text)
-        if text.endswith("\n"): self.flush()
-
-
-def coalesce_streams(events: list[dict]) -> list[dict]:
-    """Merge adjacent same-name stream events into one event each.
-
-    ```{python}
-    ev = [{"name": "stdout", "text": "a"}, {"name": "stdout", "text": "b"}, {"name": "stderr", "text": "!"}]
-    assert coalesce_streams(ev) == [{"name": "stdout", "text": "ab"}, {"name": "stderr", "text": "!"}]
-    ```
-    """
-    return [dict(name=name, text="".join(e["text"] for e in grp)) for name, grp in groupby(events, key=lambda e: e["name"])]

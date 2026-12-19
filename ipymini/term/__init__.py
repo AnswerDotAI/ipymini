@@ -1,7 +1,4 @@
-"Thread-local IO and display capture utilities for ipymini."
+"Live IO sink, display formatter, and stream adapters for ipymini."
 
-from .io import *
+from .display import *
 from .streams import *
-from .ipython_capture import *
-
-__version__ = "0.0.0"

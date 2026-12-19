@@ -45,8 +45,9 @@ async def test_execution_errors_expressions_and_async_magic():
             assert iopub_msgs(outputs, 'execute_result')[0]['content']['data']['text/plain'] == str(i)
             assert [m['content']['execution_state'] for m in outputs if m['msg_type'] == 'status'] == ['busy', 'idle']
 
-        running = kc.reply('import time; time.sleep(0.8)')
-        await wait_status(kc, 'busy')
+        mid = kc.new_msg_id()
+        running = kc.reply('import time; time.sleep(0.8)', msg_id=mid)
+        await wait_status(kc, 'busy', mid)
         replies = await asyncio.gather(*(kc.cmd.is_complete(code='1+1') for _ in range(130)))
         assert all(r['msg_type'] == 'is_complete_reply' and r['content']['status'] == 'complete' for r in replies)
         reply = await running

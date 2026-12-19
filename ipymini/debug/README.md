@@ -1,5 +1,5 @@
 # ipymini.debug
 
-The DAP debugger: `Debugger` processes Debug Adapter Protocol requests in front of `debugpy`, over a private ZMQ pair, with the reader as a supervised `ServiceThread`. Cell code is written to temp files named by a murmur2 hash of the source (the same scheme ipykernel uses) so debugger frontends can map breakpoints.
+The DAP debugger: `Debugger` (`dap.py`) processes Debug Adapter Protocol requests in front of `debugpy`, using `kernmini`'s Rust `DapClient` for byte-framed TCP transport and event delivery, and holding a direct reference to the shared `ZMQInteractiveShell` so control-channel requests such as `inspectVariables` work outside cell execution.
 
-`cells.py` implements ipykernel-compatible Murmur2 cell filenames so debugger frontends can map notebook code to temporary Python files.
+`cells.py` implements `ipykernel`-compatible Murmur2 cell filenames so debugger frontends can map notebook cells to temporary Python files (`KERNMINI_CELL_NAME` overrides the path).
