@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.33
+
+### New Features
+
+- Replace upstream IPython and Jedi with single-shell ipycore and jety ([#61](https://github.com/AnswerDotAI/ipymini/pull/61)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.32
 
 ### New Features
