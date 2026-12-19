@@ -1,5 +1,6 @@
 # ipymini.term
 
-IO capture and routing for interactive Python execution: thread-local redirection of `sys.stdout`/`sys.stderr`, `input()`/`getpass()`, and `get_ipython()` (`io.py`), display/displayhook capture for IPython (`display.py`, `ipython_capture.py`). The reach of "thread-local" is contextvars: `threading.Thread.start` and `ThreadPoolExecutor.submit` are patched to copy the context, so output from user-spawned threads routes to the cell that spawned them.
+Live IO sink, display formatter, and stream adapters for `ipymini`:
 
-`streams.py` provides the file-like stdout/stderr capture and adjacent-event coalescing used by the IPython shell.
+- `streams.py`: `MiniStream`, a line-buffered live stream adapter.
+- `display.py`: `MiniDisplayFormatter` (`full` metadata and MRO-merged `type_metadata`) and `LiveSink`, bridging `ipycore`'s ContextVar `IOSink` stack to `kernmini`.

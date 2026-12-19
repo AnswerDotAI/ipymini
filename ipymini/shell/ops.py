@@ -8,10 +8,8 @@ Clients declare an operation via execute metadata so `MiniShell` can inspect too
 import traceback
 from binascii import b2a_base64
 
-from fastcore.aio import maybe_await
 from fastcore.funccall import call_func, get_schema_nm
 from fastcore.xtras import detect_mime
-from kernmini import user_code
 
 from ..term.display import full_metadata
 
@@ -21,17 +19,18 @@ ops = ("schemas", "call", "eval")
 
 
 async def run_op(
-    ipy,        # Active IPython `InteractiveShell`
+    ipy,        # Active `InteractiveShell`
     name: str,  # Operation name (`'schemas'`, `'eval'`, or `'call'`)
     params,     # Operation parameters (list of names/expressions, or `{'name': ..., 'args': ...}` for `'call'`)
 ) -> tuple[dict, dict] | None: # `(mime_bundle, metadata)`, or `None` when a `'call'` returns `None`
-    "Execute metadata operation `name` inside `kernmini.user_code()` (interruptible) and format its result."
-    with user_code():
+    "Execute metadata operation `name` inside `ipy.user_code()` (interruptible) and format its result."
+    with ipy.user_code():
         if name == "schemas": return {"application/json": {n: _schema(ipy.user_ns, n) for n in params}}, {}
         if name == "eval": return {"application/json": {e: _eval(ipy, e) for e in params}}, {}
         res = call_func(params["name"], params["args"], ipy.user_ns)
-    res = await maybe_await(res)
-    return None if res is None else fmt_result(ipy, res)
+    res = await ipy.run_awaitable(res)
+    if res is None: return None
+    with ipy.user_code(): return fmt_result(ipy, res)
 
 
 def fmt_result(ipy, obj) -> tuple[dict, dict]:

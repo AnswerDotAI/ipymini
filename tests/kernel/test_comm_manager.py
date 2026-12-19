@@ -34,7 +34,7 @@ outbound.close(data={'done': True})
 
         mid = kc.new_msg_id()
         cell = kc.reply("await comm_ready.wait(); print('resumed-cell', flush=True)", msg_id=mid)
-        await wait_status(kc, 'busy')
+        await wait_status(kc, 'busy', mid)
         sent = kc.comm_msg(cid, data={'hi': 1}, buffers=[b'message'])
         while True:
             message = await kc.jmsgq.get('iopub', timeout=3)

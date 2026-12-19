@@ -57,7 +57,12 @@ async def test_debugger_features(debug_kernel):
     rich = await dap.richInspectVariables(variableName=var_name)
     assert rich["body"]["data"]["text/plain"] == repr(value)
 
-    code = """
+    # Leading comments before %%cell_magic stay valid while attached to the debugger.
+    magic_reply = await kc.reply("# comment before magic\n%%capture dbg_cap\nprint('dbg-captured')\n", timeout=timeout)
+    assert magic_reply["content"]["status"] == "ok"
+    assert await kc.eval_expr("dbg_cap.stdout") == "dbg-captured\n"
+
+    code = """# leading comment preserved
 def f(a, b):
     c = a + b
     return c

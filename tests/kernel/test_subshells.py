@@ -23,6 +23,55 @@ assert Out is ip.history_manager.output_hist
 assert any('shared = 123' in s for s in In)
 '''
             for lane in (None, sid): await kc.exec_ok(probe, subshell_id=lane, store_history=False)
+
+            # Single shared shell, per-session execution_count/last_execution_result, nested async %%capture isolation, and comm session reads.
+            await kc.exec_ok("""parent_ip = get_ipython()
+def _who(line): return (get_ipython() is parent_ip, get_ipython().execution_count)
+parent_ip.register_magic_function(_who, 'line', 'who')
+comm_reads = []
+from comm import get_comm_manager
+def _session_probe(comm, open_msg):
+    def on_msg(msg):
+        ip = get_ipython()
+        comm_reads.append((msg['content']['data']['lane'], ip.execution_count, ip.last_execution_result.result if ip.last_execution_result else None))
+    comm.on_msg(on_msg)
+get_comm_manager().register_target('session_probe', _session_probe)""")
+            _, child_who = await kc.exec_ok('child_ip = get_ipython()\nassert child_ip is parent_ip\n%who', subshell_id=sid)
+            assert '(True, 2)' in iopub_msgs(child_who, 'execute_result')[0]['content']['data']['text/plain']
+
+            # Nested async %%capture in child while parent prints concurrently: explicit gate guarantees overlap with no leakage.
+            await kc.exec_ok('cap_started = threading.Event()')
+            child_cap = kc.reply("""%%capture cap
+import asyncio
+cap_loop = asyncio.get_running_loop()
+cap_gate = asyncio.Event()
+print('captured-before', flush=True)
+cap_started.set()
+await asyncio.wait_for(cap_gate.wait(), 5)
+print('captured-after', flush=True)
+""", subshell_id=sid)
+            parent_live = kc.reply("assert cap_started.wait(5)\nprint('parent-live', flush=True)\ncap_loop.call_soon_threadsafe(cap_gate.set)\n'parent-res'")
+            (rcap, ocap), (rpar, opar) = await gather_outputs(kc, child_cap, parent_live)
+            assert rcap['content']['status'] == rpar['content']['status'] == 'ok'
+            assert 'parent-live' in stream_text(opar) and 'captured-' not in stream_text(opar)
+            assert 'captured-' not in stream_text(ocap)
+            await kc.exec_ok("assert 'captured-before' in cap.stdout and 'captured-after' in cap.stdout and 'parent-live' not in cap.stdout", subshell_id=sid)
+
+            # Comm callbacks read their session's latest execution_count and last_execution_result.
+            rpar2, _ = await kc.exec_ok("'parent-last'")
+            rchild, _ = await kc.exec_ok("'child-last'", subshell_id=sid)
+            kc.comm_open('session_probe', 'sp-cid')
+            kc.comm_msg('sp-cid', data={'lane': 'parent'})
+            child_cm = kc.session.msg('comm_msg', dict(comm_id='sp-cid', data={'lane': 'child'}))
+            child_cm['header']['subshell_id'] = sid
+            kc.send(child_cm, 'shell')
+            await kc.exec_ok('pass', subshell_id=sid)
+            await kc.exec_ok('assert len(comm_reads) == 2')
+            reads = {lane: (ec, last) for lane, ec, last in await kc.eval_expr('comm_reads')}
+            assert reads['parent'] == (rpar2['content']['execution_count'], 'parent-last')
+            assert reads['child'] == (rchild['content']['execution_count'], 'child-last')
+            assert reads['parent'][0] != reads['child'][0]
+
             waiting = kc.reply("print('parent-waiting', flush=True); assert gate.wait(5); print(shared)")
             await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'parent-waiting' in m['content']['text'])
             extra = (await kc.ctl.create_subshell())['content']['subshell_id']
@@ -69,6 +118,7 @@ get_ipython().exec_guard = _guard""")
             await kc.exec_ok("get_ipython().ast_node_interactivity = 'all'", subshell_id=sid)
             r_ast = await kc.reply('ast_early = 1\nforbidden()', subshell_id=sid, metadata={'guarded': True})
             assert r_ast['content']['status'] == 'error' and r_ast['content']['ename'] == 'PermissionError'
+            assert len(r_ast['content']['traceback']) == 1
             assert await kc.eval_expr("'ast_early' not in globals()") is True
             guarded_wait = kc.reply("sub_loop = asyncio.get_running_loop()\nguard_gate = asyncio.Event()\nprint('guard-awaiting', flush=True)\nawait guard_gate.wait()\nif _in_guard.get(): raise PermissionError('denied while guarded')", subshell_id=sid, metadata={'guarded': True})
             await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'guard-awaiting' in m['content']['text'])
@@ -82,7 +132,15 @@ get_ipython().exec_guard = _guard""")
             assert rep['content']['ename'] == 'KeyboardInterrupt'
             await kc.iopub_drain(parent_id(rep))
             await kc.exec_ok("assert guard_depth == 0 and not _in_guard.get()")
+            # Start shared ty before child deletion so we can verify the exact ty process survives delete_subshell.
+            before_del = await kc.cmd.complete(code='from pathlib import Pa', cursor_pos=22)
+            assert 'Path' in before_del['content']['matches']
+            ty_pid = await kc.eval_expr('__import__("jety").ty._worker._obj.proc.pid')
+            assert isinstance(ty_pid, int)
         finally: await kc.ctl.delete_subshell(subshell_id=sid)
+        # Deleting a child subshell must leave the shared ty subprocess running rather than shutting it down.
+        assert await kc.eval_expr('__import__("jety").ty._worker._obj.proc.pid') == ty_pid
+        assert await kc.eval_expr('__import__("jety").ty._worker._obj.proc.poll() is None') is True
 
 
 async def test_subshell_routes_only_its_client_session():
@@ -118,7 +176,7 @@ async def test_deleting_busy_subshell_allows_recreation():
         old, new = await gather_outputs(kc, running, late)
         assert old[0]['content']['status'] == 'error' and new[0]['content']['status'] == 'ok'
         assert sid in (await kc.ctl.list_subshell())['content']['subshell_id']
-        kc.execute('while True: pass', subshell_id=sid)
-        await wait_status(kc, 'busy')
+        mid = kc.execute('while True: pass', subshell_id=sid)
+        await wait_status(kc, 'busy', mid)
         assert (await kc.ctl.shutdown(restart=False))['content']['status'] == 'ok'
         km.provisioner.process.wait(timeout=5)

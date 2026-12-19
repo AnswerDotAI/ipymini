@@ -22,13 +22,13 @@ class IpyminiComm(base_comm.BaseComm):
         data: base_comm.MaybeDict = None,     # JSON-serializable comm payload
         metadata: base_comm.MaybeDict = None, # Optional message metadata
         buffers: base_comm.BuffersType = None,# Optional binary buffer sequence
-        **keys,
+        **kwargs,
     ) -> None:
         "Send a comm message on the bound kernel's IOPub channel (no-op if no kernel is bound)."
         kernel = _kernel
         if kernel is None: return
-        content = dict(data=data or {}, comm_id=self.comm_id, **keys)
-        kernel.iopub.send(msg_type, kernel.current_parent(), content=content, metadata=metadata or {}, ident=self.topic, buffers=buffers)
+        content = dict(data=data or {}, comm_id=self.comm_id, **kwargs)
+        kernel.iopub.send(msg_type, content=content, metadata=metadata or {}, ident=self.topic, buffers=buffers)
 
 
 def set_kernel(kernel) -> None:

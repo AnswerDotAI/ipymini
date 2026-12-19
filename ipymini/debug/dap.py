@@ -9,7 +9,6 @@ import logging, os, socket, sys, threading
 
 from fastcore.basics import nested_idx
 from fastcore.xtras import truncstr
-from IPython.core import getipython as _getipython_mod
 from kernmini._native import DapClient
 
 from .cells import DEBUG_HASH_SEED, debug_cell_filename, debug_tmp_directory
@@ -29,6 +28,7 @@ class Debugger:
     "Jupyter Debug Adapter Protocol (DAP) handler backed by `debugpy` and `kernmini`'s `DapClient`."
 
     def __init__(self,
+        shell, # Shared `InteractiveShell` instance used for namespace and formatting
         event_callback=None, # Optional callable receiving DAP event dicts live; otherwise events queue per request
         *,
         kernel_modules: list[str] | None = None, # Internal file paths excluded from stepping when `filter_internal_frames=True`
@@ -36,6 +36,7 @@ class Debugger:
         filter_internal_frames: bool = True, # True to attach path exclusion rules for `kernel_modules`
     ):
         "Initialize DAP handler and lazy `debugpy` client state."
+        self.shell = shell
         self.events = []
         self.event_callback = event_callback
         self.client = DapClient(self._handle_event)
@@ -47,7 +48,6 @@ class Debugger:
         self.breakpoint_list = {}
         self.stopped_threads = set()
         self.traced_threads = set()
-        self.removed_cleanup = {}
         self.kernel_modules = kernel_modules or []
         self.just_my_code = debug_just_my_code
         self.filter_internal_frames = filter_internal_frames
@@ -69,7 +69,6 @@ class Debugger:
         if self.adapter_started: return
         if self.port is not None:
             self.client.connect(self.host, self.port)
-            self._remove_cleanup_transforms()
             self.adapter_started = True
             return
         port = self._get_free_port()
@@ -77,7 +76,6 @@ class Debugger:
         debugpy.listen((self.host, port))
         self.client.connect(self.host, port)
         self.port = port
-        self._remove_cleanup_transforms()
         self.adapter_started = True
 
     def _handle_event(self, msg: dict):
@@ -143,7 +141,6 @@ class Debugger:
         self.breakpoint_list = {}
         self.stopped_threads = set()
         self.traced_threads.clear()
-        self._restore_cleanup_transforms()
 
     def trace_current_thread(self):
         "Enable `debugpy` tracing on the current thread if an attach session is active and not yet traced."
@@ -153,25 +150,6 @@ class Debugger:
         import debugpy
         debugpy.trace_this_thread(True)
         self.traced_threads.add(thread_id)
-
-    def _remove_cleanup_transforms(self):
-        ip = _getipython_mod.get_ipython()
-        if ip is None: return
-        from IPython.core.inputtransformer2 import leading_empty_lines
-
-        cleanup_transforms = ip.input_transformer_manager.cleanup_transforms
-        if leading_empty_lines in cleanup_transforms:
-            index = cleanup_transforms.index(leading_empty_lines)
-            self.removed_cleanup[index] = cleanup_transforms.pop(index)
-
-    def _restore_cleanup_transforms(self):
-        if not self.removed_cleanup: return
-        ip = _getipython_mod.get_ipython()
-        if ip is None: return
-        cleanup_transforms = ip.input_transformer_manager.cleanup_transforms
-        for index in sorted(self.removed_cleanup):
-            func = self.removed_cleanup.pop(index)
-            cleanup_transforms.insert(index, func)
 
     def _request_payload(self, command: str, arguments: dict | None = None, seq: int | None = None) -> dict:
         "Build a DAP request payload for `command`."
@@ -216,11 +194,11 @@ class Debugger:
         return self._fail(request, "source unavailable")
 
     def _inspect_variables(self, request: dict) -> dict:
-        "Return a variables response from the user namespace, without IPython's hidden names or private names."
-        ip = _getipython_mod.get_ipython()
-        if ip is None: return self._fail(request, "no ipython", body={"variables": []})
+        "Return a variables response from the user namespace, without shell hidden names or private names."
+        ip = self.shell
+        if ip is None: return self._fail(request, "no shell", body={"variables": []})
         variables = [dict(name=k, value=_safe_repr(v), type=type(v).__name__, evaluateName=k, variablesReference=0)
-            for k, v in ip.user_ns.items() if not k.startswith("_") and k not in ip.user_ns_hidden]
+            for k, v in list(ip.user_ns.items()) if not k.startswith("_") and k not in ip.user_ns_hidden]
         return self._ok(request, variables=variables)
 
     def _rich_inspect_variables(self, request: dict) -> dict:
@@ -232,8 +210,8 @@ class Debugger:
             if var_name in {"special variables", "function variables"}: return self._ok(request, **self.empty_rich)
             return self._fail(request, "invalid variable name", body=self.empty_rich)
 
-        ip = _getipython_mod.get_ipython()
-        if ip is None: return self._fail(request, "no ipython", body=self.empty_rich)
+        ip = self.shell
+        if ip is None: return self._fail(request, "no shell", body=self.empty_rich)
 
         if self.stopped_threads and args.get("frameId") is not None:
             frame_id = args.get("frameId")
@@ -250,8 +228,9 @@ class Debugger:
                 return self._ok(request, **body)
             return self._fail(request, "evaluate failed", body=self.empty_rich)
 
-        result = ip.user_expressions({var_name: var_name}).get(var_name, {})
-        if result.get("status") == "ok": return self._ok(request, data=result.get("data", {}), metadata=result.get("metadata", {}))
+        if var_name in ip.user_ns:
+            data, md = ip.display_formatter.format(ip.user_ns[var_name])
+            return self._ok(request, data=data, metadata=md)
         return self._fail(request, "not found", body=self.empty_rich)
 
     def _copy_to_globals(self, request: dict) -> dict:

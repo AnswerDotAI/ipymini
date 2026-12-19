@@ -10,7 +10,7 @@ from conkernelclient.ops import iter_timeout, iopub_streams
 
 from .kernel_utils import build_env, stream_text
 
-__all__ = ["mini_kernel", "clone", "wait_iopub", "wait_status", "collect_iopub", "gather_outputs", "profile_env",
+__all__ = ["mini_kernel", "clone", "wait_iopub", "wait_status", "collect_iopub", "gather_outputs",
     "wait_debug_event", "wait_stop", "debug_init_args", "parent_id", "iter_timeout", "iopub_msgs",
     "iopub_streams", "stream_text", "reconnect"]
 
@@ -55,9 +55,10 @@ async def wait_iopub(kc, pred, timeout=10, err="iopub message not received"):
     raise AssertionError(err)
 
 
-async def wait_status(kc, state, timeout=10):
-    "Wait for an iopub status message with the given execution_state."
-    return await wait_iopub(kc, lambda m: m.get("msg_type") == "status" and m["content"].get("execution_state") == state,
+async def wait_status(kc, state, msg_id=None, timeout=10):
+    "Wait for an iopub status message with the given execution_state (optionally matching `msg_id`)."
+    return await wait_iopub(kc,
+        lambda m: m.get("msg_type") == "status" and m["content"].get("execution_state") == state and (msg_id is None or parent_id(m) == msg_id),
         timeout, err=f"timeout waiting for status: {state}")
 
 
@@ -81,15 +82,6 @@ async def gather_outputs(kc, *calls):
     replies = await asyncio.gather(*calls)
     outputs = await collect_iopub(kc, [parent_id(r) for r in replies])
     return [(r, outputs[parent_id(r)]) for r in replies]
-
-
-def profile_env(path, config):
-    "Write an IPython profile and make modules beside it importable by the kernel."
-    ipdir = path/'ipython'
-    profile = ipdir/'profile_default'
-    profile.mkdir(parents=True)
-    (profile/'ipython_kernel_config.py').write_text(config)
-    return dict(IPYTHONDIR=str(ipdir), PYTHONPATH=f'{path}{os.pathsep}{build_env()["PYTHONPATH"]}')
 
 
 async def wait_debug_event(kc, event, timeout=10):

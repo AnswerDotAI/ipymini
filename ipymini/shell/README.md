@@ -1,55 +1,33 @@
 # ipymini.shell
 
-`ipymini.shell` is the IPython integration layer for ipymini: the implementation of kernmini's shell contract. It bundles:
+`ipymini.shell` is the `ipycore` integration layer implementing `kernmini`'s Python shell contract:
 
-- `MiniShell`: a small wrapper around `InteractiveShell` that executes code, captures outputs, and normalizes errors.
-- `get_comm_manager` / `set_kernel`: comm wiring. `set_kernel(kernel)` binds the global comm layer to a running kernel; outbound comms then publish on its IOPub, parented via `kernel.current_parent()`.
-
-The goal is to keep IPython-specific wiring in one place so the kernel core (`kernmini`) can stay focused on protocol, routing, and lifecycle.
-
-## Quick start
-
-```python
-from ipymini.shell import MiniShell
-
-def request_input(prompt: str, password: bool) -> str: return "Ada" if not password else "secret"
-shell = MiniShell(request_input=request_input)
-
-with shell.execution_context(allow_stdin=True, silent=False):
-    result = await shell.execute("print('hello')\n1+1", silent=False, store_history=True)
-
-print(result["result"])   # last displayhook result bundle
-print(result["streams"])  # captured stdout/stderr events
-```
+- `ZMQInteractiveShell`: single shared `ipycore.InteractiveShell` subclass per kernel with `kernmini.user_code()`, `exec_guard`, `MiniDisplayFormatter`, and outer cell error suppression.
+- `MiniShell`: thin per-session adapter owning its wire `execution_count`, `last_execution_result`, and `is_primary` flag, delegating execution, completion, inspection, completeness checking, history, comms, and DAP debugging to the shared shell.
+- `make_shell_factory`: returns a `kernmini` session factory that calls `ipycore.install()`, creates one shared `ZMQInteractiveShell` and `Debugger` on first call, and returns `MiniShell` adapters for the primary session and each subshell.
+- `get_comm_manager` / `set_kernel`: binds the global `comm` backend to the running kernel so outbound comms publish through `kernmini`'s active IOPub sink.
 
 ## API
 
+### `make_shell_factory`
+
+```python
+from kernmini import run_kernel
+from ipymini.shell import make_shell_factory
+
+run_kernel(connection_file, make_shell_factory(), own_process_group=True)
+```
+
 ### `MiniShell`
 
-```python
-MiniShell(
-    request_input: Callable, debug_event_callback: Callable|None = None,
-    user_ns: dict|None = None, use_singleton: bool = True)
-```
+Key methods implementing `kernmini`'s language boundary:
 
-Key methods:
-
-- `execution_context(allow_stdin, silent)` — binds per-request IO capture.
-- `execute(code, silent=False, store_history=True, user_expressions=None, allow_stdin=False)` — runs code, or the kernel operation that the request's metadata names, and returns a snapshot dict.
-- `complete(code, cursor_pos=None)`, `inspect(code, cursor_pos=None, detail_level=0)`, `is_complete(code)`, `history(...)`
-- `comm_info(target_name=None)`, `message(msg_type, content, buffers)` — comm discovery and inbound dispatch
-- `set_stream_sender(...)`, `set_display_sender(...)`
-- `bind_kernel(kernel)` — kernmini contract member (`bind_kernel` sets `get_ipython().kernel` and binds the comm layer)
-- `debug_request(request)` — DAP request handler
-
-### `set_kernel`
-
-```python
-from ipymini.shell import set_kernel
-set_kernel(kernel)  # kernel must expose `.iopub.send(...)` and `.current_parent()`
-```
-
-Binds the process-global comm layer to a kernel. Outbound comms (`comm.create_comm(...).send(...)`) then publish on that kernel's IOPub, parented to `kernel.current_parent()` — the active cell, comm handler, or thread it spawned. With no kernel bound, outbound comms are dropped.
+- `execution_context(allow_stdin, silent)` / `output_context(allow_stdin=False)` — push a per-execution `LiveSink` onto `ipycore`'s ContextVar IO stack (and bind the session adapter for out-of-cell handlers such as comms).
+- `execute(code, silent=False, store_history=True, user_expressions=None, allow_stdin=False, execution_count=None)` — runs code (or metadata operations `schemas`/`call`/`eval`) and returns `error`, `user_expressions`, and `payload`.
+- `complete(code, cursor_pos=None)`, `inspect(code, cursor_pos=None, detail_level=0)`, `is_complete(code)`, `history(...)` — async/sync language services backed by `ipycore` and `jety`.
+- `comm_info(target_name=None)`, `message(msg_type, content, buffers)` — comm discovery and inbound dispatch.
+- `bind_kernel(kernel)`, `set_stream_sender(...)`, `set_display_sender(...)`, `set_input_sender(...)` — primary-session kernel wiring.
+- `debug_request(request)`, `set_env(env)`, `shutdown()` — DAP handler, environment updates, and primary-only `jety.shutdown()`.
 
 ## License
 
