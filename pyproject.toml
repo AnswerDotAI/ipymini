@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ipymini"
-dynamic = ["version"]
 description = "A small, readable Jupyter kernel for Python with strong IPython parity."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +13,7 @@ dependencies = [
   "ipython>=8.18",
   "kernmini>=0.1.25",
 ]
+version = "0.1.33"
 
 [project.optional-dependencies]
 dev = [
@@ -34,9 +34,6 @@ dev = [
 
 [project.scripts]
 ipymini = "ipymini.__main__:main"
-
-[tool.setuptools.dynamic]
-version = { attr = "ipymini.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["ipymini", "ipymini.*"]

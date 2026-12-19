@@ -5,9 +5,8 @@ Launch via `ipymini -f <connection_file>` (or `run_kernel(connection_file)` in P
 # - order: 1
 # - title: Package entry points
 
-__version__ = "0.1.33"
 
 from kernmini import sidecar, subshell
 from .kernel import *
 
-__all__ = ["__version__", "run_kernel", "sidecar", "subshell"]
+__all__ = ["run_kernel", "sidecar", "subshell"]
