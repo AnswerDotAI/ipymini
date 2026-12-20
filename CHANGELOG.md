@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.34
+
+### New Features
+
+- Adopt ipycore native Shell/Session API and kernmini NativeKernel/CommandGroup ([#62](https://github.com/AnswerDotAI/ipymini/pull/62)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.33
 
 ### New Features
