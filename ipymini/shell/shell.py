@@ -1,11 +1,11 @@
-"""`ipycore.InteractiveShell` adapter for Jupyter execute, complete, inspect, history, comm, and debug requests.
+"""`ipycore.Shell` adapter for Jupyter execute, complete, inspect, history, comm, and debug requests.
 
-One shared `ZMQInteractiveShell` serves the primary session and every subshell; each `MiniShell` adapter owns its session's wire `execution_count`, `last_execution_result`, and `is_primary` flag, while `ipycore` isolates per-execution state in a single `ContextVar`. Set `KERNMINI_DEBUG=1` to log shell debug lines to stderr.
+One shared `ZMQInteractiveShell` serves the primary session and every subshell; each `MiniShell` adapter holds its own `Session`, `kernel` handle, and `is_primary` flag, while `ipycore` isolates per-request and per-cell state in a `ContextVar`. Set `KERNMINI_DEBUG=1` to log shell debug lines to stderr.
 """
 # - order: 1
 # - title: MiniShell
 
-import asyncio, os, sys, traceback
+import asyncio, os, sys
 from contextlib import contextmanager, nullcontext
 from importlib.metadata import PackageNotFoundError, version
 from typing import Callable
@@ -14,12 +14,12 @@ from typing import Callable
 os.environ.setdefault("PYDEVD_USE_SYS_MONITORING", "0")
 
 import ipycore, jety
-from ipycore import InteractiveShell, install_io, use_sink
-from kernmini import user_code
+from ipycore import Shell, install_io
+from kernmini import CommandGroup, user_code
 
 from ..debug import Debugger
 from ..debug.cells import debug_cell_filename
-from ..term import LiveSink, MiniDisplayFormatter
+from ..term import LiveSink, full_metadata
 from .comms import get_comm_manager, set_kernel
 from .ops import ops, run_op
 
@@ -46,27 +46,14 @@ def _sig_json(s) -> dict:
     return d
 
 
-class ZMQInteractiveShell(InteractiveShell):
-    "Kernel-wide `ipycore.InteractiveShell` named `ZMQInteractiveShell` for notebook environment detection."
+class ZMQInteractiveShell(Shell):
+    "Shared kernel shell named `ZMQInteractiveShell` for third-party notebook detection."
 
-    display_formatter_class = MiniDisplayFormatter
-    emit_cell_errors = False
 
-    def __init__(self, *, user_ns: dict | None = None, user_module=None):
-        super().__init__(user_ns=user_ns, user_module=user_module)
-        self.compile.get_code_name = lambda raw_code, transformed_code, number: debug_cell_filename(raw_code)
-        self.kernel = None
-        self._stream_sender = None
-        self._display_sender = None
-        self._input_sender = None
-
-    def user_code(self): return user_code()
-
-    def guard_ast(self, code_ast):
-        if not code_ast.body or self.kernel is None: return nullcontext()
-        if not (self.kernel.get_parent() or {}).get("metadata", {}).get("guarded"): return nullcontext()
-        guard = getattr(self, "exec_guard", None)
-        return guard(code_ast) if guard is not None else nullcontext()
+def _guard_ast(shell, code_ast):
+    if not code_ast.body or not shell.kernel.current_metadata().get("guarded"): return nullcontext()
+    guard = getattr(shell, "exec_guard", None)
+    return guard(code_ast) if guard is not None else nullcontext()
 
 
 class MiniShell:
@@ -79,33 +66,19 @@ class MiniShell:
         is_primary: bool = True, # True for the primary session owning kernel-wide wiring and teardown
     ):
         self.ipy = shell
+        self.session = shell.default_session if is_primary else shell.new_session()
         self.debugger = debugger
         self.is_primary = is_primary
-        self.execution_count = 1
-        self.last_execution_result = None
-        if is_primary: self.ipy._default_session = self
-
-    @contextmanager
-    def execution_context(self, *,
-        allow_stdin: bool, # Allow stdin prompts during execution
-        silent: bool, # Suppress live stream and display emission
-    ):
-        "Bind a per-execution `LiveSink` for stdout, stderr, stdin, displays, and results."
-        with use_sink(LiveSink(self.ipy, silent=silent, allow_stdin=allow_stdin)): yield
+        self.kernel = None
 
     @contextmanager
     def output_context(self, *, allow_stdin: bool = False):
         "Bind session state and a `LiveSink` for out-of-cell handlers such as comm callbacks."
-        with self.ipy.execution_context(session=self), use_sink(LiveSink(self.ipy, silent=False, allow_stdin=allow_stdin)): yield
-
-    def _exc_to_error(self, exc: BaseException) -> dict:
-        tb = traceback.format_exception(type(exc), exc, exc.__traceback__)
-        return dict(ename=type(exc).__name__, evalue=str(exc), traceback=tb)
+        with self.session.bind(LiveSink(self.kernel, silent=False, allow_stdin=allow_stdin)): yield
 
     def _op(self):
         "The operation in this execute's metadata, as `(name, params)`, or None for ordinary code."
-        kernel = self.ipy.kernel
-        md = kernel.get_parent().get("metadata", {}) if kernel else {}
+        md = self.kernel.current_metadata()
         return next(((k, md[k]) for k in ops if k in md), None)
 
     async def _run_op(self, name, params):
@@ -122,25 +95,28 @@ class MiniShell:
         execution_count: int | None = None, # Wire execution counter supplied by `kernmini`
     ) -> dict: # Execute reply fields (`error`, `user_expressions`, `payload`)
         "Execute `code` (or a metadata kernel operation) and return errors, `user_expressions`, and `payload`."
-        _dbg(f"execute start: {code[:30]!r}...")
-        result, raised, user_expr = None, None, {}
-        with self.ipy.execution_context(session=self, execution_count=execution_count):
+        if _debug: _dbg(f"execute start: {code[:30]!r}...")
+        res, raised, user_expr, error = None, None, {}, None
+        sink = LiveSink(self.kernel, silent=silent, allow_stdin=allow_stdin)
+        with self.session.bind(sink, count=execution_count) as ctx:
             try:
                 self.debugger.trace_current_thread()
                 if op := self._op(): await self._run_op(*op)
-                else: result = await self.ipy.run_cell_async(code, store_history=store_history, silent=silent)
-                if (result is None or result.error is None) and user_expressions: user_expr = self.ipy.user_expressions(user_expressions)
+                else: res = await self.ipy.arun(code, store_history=store_history, silent=silent)
+                if (res is None or res.error is None) and user_expressions: user_expr = self.ipy.user_expressions(user_expressions)
             # Propagate task cancellation to kernmini; convert all other BaseExceptions (incl. KeyboardInterrupt/SystemExit) to error replies.
             except asyncio.CancelledError: raise
-            except BaseException as exc:
-                _dbg(f"execute: exception {type(exc).__name__}: {exc}")
-                raised = exc
-            payload = list(self.ipy.payload_manager.read_payload())
+            except BaseException as exc: raised = exc
+            if raised is not None or (res is not None and res.error is not None):
+                if raised is None and res.evalue is not None and res.traceback is not None:
+                    error = dict(ename=type(res.error).__name__, evalue=res.evalue, traceback=res.traceback)
+                else:
+                    try: error = self.ipy.format_error(raised if raised is not None else res.error)
+                    except KeyboardInterrupt as ki: error = self.ipy.format_error(ki, chain=False)
+            if _debug and error is not None: _dbg(f"execute: error {error['ename']}: {error['evalue']}")
+            payload = list(ctx.payloads)
 
-        if raised is not None: return dict(error=self._exc_to_error(raised), user_expressions={}, payload=payload)
-        err = None if result is None else result.error
-        error = dict(ename=type(err).__name__, evalue=str(err), traceback=result.traceback or []) if err is not None else None
-        return dict(error=error, user_expressions=user_expr, payload=payload)
+        return dict(error=error, user_expressions={} if raised is not None else user_expr, payload=payload)
 
     def kernel_info(self) -> dict: # `kernel_info_reply` fields (`implementation`, `supported_features`, `language_info`)
         "Return `ipymini`'s contribution to `kernel_info_reply`."
@@ -152,10 +128,11 @@ class MiniShell:
                 pygments_lexer="python", codemirror_mode={"name": "ipython", "version": 3}, nbconvert_exporter="python"))
 
     def bind_kernel(self, kernel):
-        "Attach `kernel` on the primary session so `get_ipython().kernel`, `execute_result`, and comms route through it."
-        if not self.is_primary and self.ipy.kernel is not None: return
-        self.ipy.kernel = kernel
-        set_kernel(kernel)
+        "Attach `kernel` to this session, and bind the primary kernel for `get_ipython().kernel` and comms."
+        self.kernel = kernel
+        if self.is_primary:
+            self.ipy.kernel = kernel
+            set_kernel(kernel)
 
     @property
     def comm_manager(self): return get_comm_manager()
@@ -174,18 +151,6 @@ class MiniShell:
         "Dispatch an incoming comm message to `self.comm_manager`."
         msg = dict(header=dict(msg_type=msg_type), content=content, buffers=buffers)
         getattr(self.comm_manager, msg_type)(None, None, msg)
-
-    def set_stream_sender(self, sender: Callable[[str, str], None] | None):
-        "Set live stdout/stderr callback `(stream_name, text)` on the shared shell."
-        if self.is_primary or self.ipy._stream_sender is None: self.ipy._stream_sender = sender
-
-    def set_display_sender(self, sender: Callable[[dict], None] | None):
-        "Set live display callback receiving event dicts on the shared shell."
-        if self.is_primary or self.ipy._display_sender is None: self.ipy._display_sender = sender
-
-    def set_input_sender(self, sender: Callable[[str, bool], str]):
-        "Set the stdin input callback `(prompt, password) -> text` on the shared shell."
-        if self.is_primary or self.ipy._input_sender is None: self.ipy._input_sender = sender
 
     async def complete(self, code: str, cursor_pos: int | None = None) -> dict:
         "Return a Jupyter `complete_reply` dict via `ipycore` (magics, paths, and `jety`), preserving spans and experimental metadata."
@@ -232,11 +197,9 @@ class MiniShell:
         unique: bool = False, # Deduplicate results for `'search'` queries
     ) -> dict: # Jupyter `history_reply` dict with `status` and `history`
         "Return in-memory shell history entries matching `hist_access_type`."
-        hm = self.ipy.history_manager
-        if hist_access_type == "tail": hist = hm.get_tail(n, raw=raw, output=output, include_latest=True)
-        elif hist_access_type == "range": hist = hm.get_range(session, start, stop, raw=raw, output=output)
-        elif hist_access_type == "search": hist = hm.search(pattern, raw=raw, output=output, n=n, unique=unique)
-        else: hist = []
+        if hist_access_type not in ("tail", "range", "search"): return {"status": "ok", "history": []}
+        hist = self.ipy.history(hist_access_type, output=output, raw=raw, session=session, start=start, stop=stop,
+            n=n, pattern=pattern, unique=unique, include_latest=True)
         return {"status": "ok", "history": list(hist)}
 
     def debug_request(self, request: dict) -> dict:
@@ -251,7 +214,8 @@ class MiniShell:
             else: os.environ[k] = v
 
     def shutdown(self):
-        "Shut down kernel-wide resources such as `jety`'s `ty` server on primary session teardown only."
+        "Close session-owned Matplotlib figures and shut down `jety` on primary session teardown."
+        self.session.close()
         if self.is_primary: jety.shutdown()
 
 
@@ -262,7 +226,9 @@ def make_shell_factory(*, user_ns: dict | None = None) -> Callable[[], MiniShell
     def shell_factory() -> MiniShell:
         nonlocal shared
         if shared is None:
-            shell = ZMQInteractiveShell(user_ns=user_ns).install()
+            shell = ZMQInteractiveShell(ns=user_ns, emit_errors=False, user_code=user_code, guard_ast=_guard_ast,
+                code_name=lambda raw, *_: debug_cell_filename(raw), wrap_command=lambda proc: CommandGroup(proc.pid)).install()
+            shell.register_metadata(object, full_metadata)
             os.environ.setdefault("MPLBACKEND", ipycore.inline_backend_url())
             install_io(allow_stdin=False)
             kernel_modules = [m.__file__ for m in sys.modules.values() if getattr(m, "__file__", None)]

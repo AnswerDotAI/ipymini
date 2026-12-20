@@ -4,12 +4,21 @@ from ..aclient import *
 
 async def test_execution_errors_expressions_and_async_magic():
     async with mini_kernel() as (_, kc):
-        first, _ = await kc.exec_ok('a = 10')
-        reply, _ = await kc.exec_ok('a += 1', store_history=False, user_expressions={'value': 'a', 'bad': '1/0'})
+        # Rich user expressions adapted from IPython/tests/test_interactiveshell.py (BSD-3-Clause).
+        first, _ = await kc.exec_ok(r'''a = 10
+class Report:
+    def _repr_html_(self): return '<b>report</b>'
+    def _repr_javascript_(self): return 'showReport()', {'key': 'value'}''')
+        query = dict(value='a', bad='1/0', rich='Report()')
+        reply, _ = await kc.exec_ok('a += 1', store_history=False, user_expressions=query)
         assert reply['content']['execution_count'] == first['content']['execution_count']
         expressions = reply['content']['user_expressions']
         assert expressions['value']['data']['text/plain'] == '11'
         assert expressions['bad']['ename'] == 'ZeroDivisionError'
+        rich = expressions['rich']
+        assert rich['status'] == 'ok' and rich['data']['text/html'] == '<b>report</b>'
+        assert rich['data']['application/javascript'] == 'showReport()'
+        assert rich['metadata']['application/javascript'] == {'key': 'value'}
         next_reply, _ = await kc.exec_ok('assert a == 11')
         assert next_reply['content']['execution_count'] == first['content']['execution_count'] + 1
 

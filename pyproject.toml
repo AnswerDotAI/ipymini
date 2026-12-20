@@ -10,8 +10,8 @@ requires-python = ">=3.11"
 dependencies = [
   "comm>=0.2.3",
   "fastcore>=2.3.22",
-  "ipycore[ty]>=0.1.0",
-  "kernmini>=0.1.25",
+  "ipycore[ty]>=0.1.1",
+  "kernmini>=0.1.29",
 ]
 version = "0.1.34"
 

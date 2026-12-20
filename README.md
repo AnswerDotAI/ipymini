@@ -1,6 +1,6 @@
 # ipymini
 
-`ipymini` is a Jupyter kernel for Python with a Rust protocol engine (`kernmini`), a lightweight `InteractiveShell` implementation (`ipycore`), and `jety`-powered completion and inspection.
+`ipymini` is a Jupyter kernel for Python with a Rust protocol engine (`kernmini`), a lightweight Python shell (`ipycore`), and `jety`-powered completion and inspection.
 
 This was almost entirely implemented by AI, and no human currently fully understands all the generated code, so please be very careful, because we don't actually know what this code does. The AI closely referenced the `ipykernel`, `xeus`, `xeus-python`, and `jupyter_kernel_test` projects during development. So all credit for this project belongs to the authors of those packages, and to authors of the excellent documentation and specifications referred to (e.g DAP spec; JEPs; etc) - but of course all blame for mistakes is entirely our/AI's fault.
 

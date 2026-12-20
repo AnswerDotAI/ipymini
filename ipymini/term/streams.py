@@ -5,7 +5,34 @@
 import threading
 from typing import Callable
 
-__all__ = ["MiniStream"]
+__all__ = ["LineBuffer", "MiniStream"]
+
+
+class LineBuffer:
+    "Thread-safe line buffer shared across stdout and stderr so stream switches flush pending text in order."
+
+    def __init__(self,
+        sink: Callable[[str, str], None], # Live callback `(name, text)` invoked on flush
+    ):
+        self.sink, self.name, self.chunks, self._lock = sink, None, [], threading.Lock()
+
+    def write(self, name: str, text: str):
+        "Buffer `text` for `name`, flushing any prior stream first and flushing immediately on a trailing newline."
+        prev = curr = None
+        with self._lock:
+            if self.chunks and self.name != name: prev, self.chunks = (self.name, "".join(self.chunks)), []
+            self.name = name
+            self.chunks.append(text)
+            if text.endswith("\n"): curr, self.chunks = (name, "".join(self.chunks)), []
+        if prev is not None: self.sink(*prev)
+        if curr is not None: self.sink(*curr)
+
+    def flush(self):
+        "Flush any buffered text to `sink`."
+        with self._lock:
+            if not self.chunks: return
+            name, text, self.chunks = self.name, "".join(self.chunks), []
+        self.sink(name, text)
 
 
 class MiniStream:
@@ -13,39 +40,26 @@ class MiniStream:
 
     def __init__(self,
         name: str, # Stream name, typically `'stdout'` or `'stderr'`
-        sink: Callable[[str, str], None], # Live callback `(name, text)` flushed on newline or `flush()`
+        sink: Callable[[str, str], None] | LineBuffer, # Live callback `(name, text)` or shared `LineBuffer`
     ):
         "Initialize a line-buffered stream for `name` targeting `sink`."
         self.name = name
-        self.sink = sink
-        self.buffer = []
-        self._lock = threading.Lock()
+        self.buffer = sink if isinstance(sink, LineBuffer) else LineBuffer(sink)
 
     def write(self, value) -> int:
         "Write `value` (text, bytes, or coerced via `str`; `None` or empty is a no-op) to the live line buffer, returning character count."
         if value is None: return 0
-        if isinstance(value, bytes): text = value.decode(errors="replace")
-        elif isinstance(value, str): text = value
-        else: text = str(value)
+        text = value.decode(errors="replace") if isinstance(value, bytes) else value if isinstance(value, str) else str(value)
         if not text: return 0
-        flush_text = None
-        with self._lock:
-            self.buffer.append(text)
-            if text.endswith("\n"): flush_text, self.buffer = "".join(self.buffer), []
-        if flush_text: self.sink(self.name, flush_text)
+        self.buffer.write(self.name, text)
         return len(text)
 
     def writelines(self, lines) -> int:
         "Write each item in `lines` sequentially."
-        total = 0
-        for line in lines: total += self.write(line) or 0
-        return total
+        return sum(self.write(line) or 0 for line in lines)
 
     def flush(self):
         "Flush any buffered text to `sink`."
-        with self._lock:
-            if not self.buffer: return
-            text, self.buffer = "".join(self.buffer), []
-        self.sink(self.name, text)
+        self.buffer.flush()
 
     def isatty(self) -> bool: return False

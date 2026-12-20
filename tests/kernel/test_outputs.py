@@ -23,8 +23,7 @@ PrettyString(str(4-3))'''
         assert 'hello' in iopub_msgs(outputs, 'display_data')[0]['content']['data']['text/html']
         assert stream_text(outputs) == 'out'
 
-        await kc.exec_ok('''from ipymini.term.display import type_metadata
-class _ProseTable:
+        await kc.exec_ok('''class _ProseTable:
     full = True
     def _repr_html_(self): return '<table><tr><td>1</td></tr></table>'
 class _ProseSub(_ProseTable): pass
@@ -35,7 +34,7 @@ class _DfLike:
     def _repr_html_(self): return '<table><tr><td>df</td></tr></table>'
 class _FalsyErr(Exception):
     def __bool__(self): return False
-type_metadata[f'{_ProseTable.__module__}.{_ProseTable.__qualname__}'] = {'text/html': {'prose': True}, 'text/markdown': {'unused': True}}''')
+get_ipython().register_metadata(f'{_ProseTable.__module__}.{_ProseTable.__qualname__}', {'text/html': {'prose': True}, 'text/markdown': {'unused': True}})''')
         _, outputs = await kc.exec_ok('_ProseSub()\nHTML("<table><tr><td>layout</td></tr></table>")\n_DfLike()')
         md_sub, md_html, md_df = [m['content']['metadata'] for m in iopub_msgs(outputs, 'execute_result')]
         assert md_sub == {'full': True, 'text/html': {'prose': True}}
@@ -57,6 +56,9 @@ assert Markdown('https://example.invalid').data == 'https://example.invalid'
 
         _, outputs = await kc.exec_ok("import sys; print('stdout'); print('stderr', file=sys.stderr)")
         assert stream_text(outputs, 'stdout') == 'stdout\n' and stream_text(outputs, 'stderr') == 'stderr\n'
+        _, outputs = await kc.exec_ok("import sys; print('a', end=''); print('b', file=sys.stderr, end=''); print('c')")
+        assert [(m['content']['name'], m['content']['text']) for m in iopub_msgs(outputs, 'stream')] == [
+            ('stdout', 'a'), ('stderr', 'b'), ('stdout', 'c\n')]
         _, outputs = await kc.exec_ok('for i in range(5000): print(i)')
         assert stream_text(outputs) == ''.join(f'{i}\n' for i in range(5000))
         _, outputs = await kc.exec_ok("sys.stdout.write('GHOST')", silent=True)
@@ -111,3 +113,10 @@ async def test_inline_figure():
         _, outputs = await kc.exec_ok('import matplotlib.pyplot as plt\nplt.plot([1, 2, 3], [1, 4, 9])', timeout=20)
         displays = iopub_msgs(outputs, 'display_data')
         assert any('image/png' in m['content']['data'] or 'image/svg+xml' in m['content']['data'] for m in displays)
+        sid = (await kc.ctl.create_subshell())['content']['subshell_id']
+        await kc.exec_ok('plt.ioff(); pfig = plt.figure()')
+        await kc.exec_ok('plt.figure()', subshell_id=sid)
+        assert len(await kc.eval_expr('plt.get_fignums()')) == 2
+        await kc.ctl.delete_subshell(subshell_id=sid)
+        assert await kc.eval_expr('plt.get_fignums()') == [await kc.eval_expr('pfig.number')]
+        await kc.exec_ok('plt.close(pfig); plt.ion()')

@@ -14,16 +14,16 @@ User-facing installation and kernelspec instructions are in `README.md`. `kernmi
 
 - `ipymini/kernel.py`: `run_kernel` passing `make_shell_factory()` to `kernmini.run_kernel`.
 - `ipymini/shell/`: the `ipycore` language adapter (`ZMQInteractiveShell`, `MiniShell`, `make_shell_factory`), kernel operations (`ops.py`), and comm binding (`comms.py`).
-- `ipymini/term/`: line-buffered live streams (`streams.py`) and `MiniDisplayFormatter` + `LiveSink` (`display.py`).
+- `ipymini/term/`: shared line-buffered live streams (`streams.py`) and `LiveSink` + `full_metadata` (`display.py`).
 - `ipymini/debug/`: DAP/debugpy integration (`dap.py`) and `ipykernel`-compatible Murmur2 cell filenames (`cells.py`).
 - `ipymini/__main__.py`: CLI entry and kernelspec installation.
 - `tests/`: protocol and behavioral integration tests, including unmodified `jupyter_client` clients.
 
 ## Startup and sessions
 
-`make_shell_factory()` constructs **one** shared `ZMQInteractiveShell`, calls `shell.install()` to claim process-wide application ownership (IPython shims, singleton instance, `__main__`, and permanent `builtins.get_ipython`/`display`), sets default `MPLBACKEND` to `ipycore.inline_backend_url()` without importing Matplotlib, installs `ipycore`'s process-wide ContextVar IO proxies via `ipycore.install_io(allow_stdin=False)`, and creates one shared `Debugger` on the first call. The first call returns the primary `MiniShell` adapter (`is_primary=True`), which binds the kernel proxy, senders, and primary teardown (including `jety.shutdown()`). Subsequent child subshell calls return lightweight `MiniShell` adapters (`is_primary=False`) sharing the same `ZMQInteractiveShell`, namespace, history, magics, extensions, formatters, `CommManager`, and `Debugger`.
+`make_shell_factory()` constructs **one** shared `ZMQInteractiveShell` (`ipycore.Shell` subclass configured with `kernmini.user_code`, Murmur2 `code_name`, `guard_ast`, and `CommandGroup` `wrap_command`), calls `shell.install()` to claim process-wide application ownership (IPython shims, singleton instance, `__main__`, and permanent `builtins.get_ipython`/`display`), registers `full_metadata` via `shell.register_metadata(object, full_metadata)`, sets default `MPLBACKEND` to `ipycore.inline_backend_url()` without importing Matplotlib, installs `ipycore`'s process-wide ContextVar IO proxies via `ipycore.install_io(allow_stdin=False)`, and creates one shared `Debugger` on the first call. The first call returns the primary `MiniShell` adapter (`is_primary=True`) holding `shell.default_session`, binding the primary kernel proxy and teardown (`session.close()` plus `jety.shutdown()`). Subsequent child subshell calls return lightweight `MiniShell` adapters (`is_primary=False`) with their own `shell.new_session()` and `NativeKernel` handle while sharing the same `ZMQInteractiveShell`, namespace, history, magics, extensions, formatters, `CommManager`, and `Debugger`; deleting a subshell calls `session.close()` to release its Matplotlib figures without touching `jety`.
 
-Each adapter holds its own wire `execution_count` and `last_execution_result`. `ipycore` isolates per-execution state (wire count, active result, payloads) in `ExecutionContext` and stream/stdin/display/silent delivery in its ContextVar `IOSink` stack.
+Each adapter holds its own `ipycore.Session` (`execution_count` and `last_result`) and `NativeKernel` handle (`stream`, `request_input`, `iopub`, `current_metadata`). `ipycore` isolates per-request state (bound session, wire count, payloads) via `session.bind(...)`, per-cell state via its internal run context, and stream/stdin/display/silent delivery via its ContextVar `IOSink` stack.
 
 The primary session runs on a persistent `loopmini` loop in the Python main thread. Each child subshell runs on its own OS thread and persistent `loopmini` loop. `kernmini`'s Tokio runtime drives protocol and control work independently, so a synchronous Python cell cannot block the kernel engine or another subshell.
 
@@ -31,17 +31,17 @@ The executable requests process-group ownership. On POSIX this isolates the kern
 
 ## Life of an execute request
 
-The Rust engine validates and queues the request, publishes `busy` and `execute_input`, then calls `MiniShell.execute` inside `MiniShell.execution_context`. `execution_context` pushes a fresh per-execution `LiveSink` onto `ipycore`'s ContextVar IO stack so concurrent subshells and late background threads never share a stream buffer.
+The Rust engine validates and queues the request, publishes `busy` and `execute_input`, then calls `MiniShell.execute`. `execute` creates a fresh per-request `LiveSink` and binds the session, sink, and wire `execution_count` once via `self.session.bind(sink, count=execution_count)` so concurrent subshells and late background threads never share a stream buffer.
 
-`MiniShell.execute` binds the session and wire `execution_count` once via `self.ipy.execution_context(...)` and runs the cell through `await self.ipy.run_cell_async(...)`. `ipycore` natively awaits async magics, and `ZMQInteractiveShell` enters `kernmini.user_code()` around synchronous transformation, parsing, compilation, evaluation, synchronous magics, display formatting, and `user_expressions` (never across `await`), entering any registered `exec_guard` in `guard_ast(code_ast)` for `guarded` requests before any statement runs.
+Inside that binding, `MiniShell.execute` runs the cell through `await self.ipy.arun(...)`. `ipycore` natively awaits async magics, enters `kernmini.user_code()` around synchronous transformation, parsing, compilation, evaluation, synchronous magics, display formatting, and `user_expressions` (never across `await`), enters any registered `exec_guard` via `guard_ast` for `guarded` requests before any statement runs, and wraps shell commands in `CommandGroup`.
 
-`ipycore` formats expression results on the shell (including multiple top-level expressions when `ast_node_interactivity='all'`, while loops and blocks stay silent and `;` suppresses individual expressions) and delivers them through `LiveSink`, which flushes pending stream text before emitting `execute_result`. `MiniShell.execute` returns `error` (from `ExecutionResult.traceback`), `user_expressions`, and `payload`; `kernmini` publishes the reply before `idle`.
+`ipycore` formats expression results on the shell (including multiple top-level expressions when `interactivity='all'`, while loops and blocks stay silent and `;` suppresses individual expressions) and delivers them through `LiveSink`, which flushes pending stream text before emitting `display_data`, `update_display_data`, `clear_output`, and `execute_result` via `kernel.iopub.send`. `MiniShell.execute` and `ops.py` route error rendering through `Shell.format_error(...)` inside `user_code()` while the session binding is active and return `error`, `user_expressions`, and `ctx.payloads`; `kernmini` publishes the reply before `idle`.
 
 An interrupt raises `KeyboardInterrupt` inside `kernmini.user_code()` for synchronous code or cancels an `await` task via `asyncio.CancelledError`, which propagates to `kernmini` and is reported as `KeyboardInterrupt`.
 
 ## Kernel operations
 
-`kernmini`'s `DEV.md` specifies three kernel operations: `schemas`, `call`, and `eval`. A client sends one as an execute with empty `code` and names the operation in the execute's metadata. `MiniShell.execute` reads the metadata from `get_ipython().kernel.get_parent()` and runs the operation in place of the cell. `kernel_info()` lists the three operations in `supported_features`.
+`kernmini`'s `DEV.md` specifies three kernel operations: `schemas`, `call`, and `eval`. A client sends one as an execute with empty `code` and names the operation in the execute's metadata. `MiniShell.execute` reads the metadata from `kernel.current_metadata()` and runs the operation in place of the cell. `kernel_info()` lists the three operations in `supported_features`.
 
 `shell/ops.py` implements them with `fastcore.funccall`:
 
@@ -49,15 +49,15 @@ An interrupt raises `KeyboardInterrupt` inside `kernmini.user_code()` for synchr
 - `call` runs a tool with `call_func`, then awaits the result through `shell.run_awaitable(...)` so synchronous segments inside async tools stay interruptible. Prints and displays stream live as usual.
 - `eval` evaluates each expression in `user_ns` without awaiting and returns one `user_expressions` record per expression.
 
-`ipymini` formats `call` and `eval` results with `MiniDisplayFormatter`, passing through plain `str` and binary MIME bytes detected by `fastcore.xtras.detect_mime`, base64-encoding any `bytes` MIME values, and preserving `full: true` metadata when `obj.full is True`.
+`ipymini` formats `call` and `eval` results with `shell.format`, passing through plain `str` and binary MIME bytes detected by `fastcore.xtras.detect_mime`, preserving `full: true` metadata when `obj.full is True`, and leaving `bytes` base64 encoding to `kernmini`'s JSON serializer (`fastcore.nbio.jupyter_json_default`).
 
 ## Output, input, and context
 
 `ipycore.install_io(allow_stdin=False)` installs process-wide ContextVar dispatchers once on `sys.stdout`, `sys.stderr`, `builtins.input`, `getpass.getpass`, `threading.Thread.start`, and `ThreadPoolExecutor.submit`. Child threads and pooled tasks inherit the active `IOSink` (streams, stdin handler, display delivery) and `ipycore` execution context whenever a sink is active. `ipycore` owns `get_ipython()`, and `%%capture`, `capture_output`, and offline `CaptureShell` runs all push isolated `CaptureSink` instances onto the same ContextVar stack without mutating global streams.
 
-`MiniDisplayFormatter` (a `DisplayFormatter` subclass in `term/display.py`, with no monkeypatching) attaches `full: true` when `obj.full is True` and merges MRO-matched `ipymini.term.display.type_metadata` entries (such as `text/html.prose` registered by Rustygate). `LiveSink` flushes pending `MiniStream` text before stdin prompts and before emitting display, `execute_result`, and `clear_output` events live, dropping output during `silent=True` runs.
+`full_metadata` (registered via `shell.register_metadata(object, full_metadata)`) attaches `full: true` when `obj.full is True`, alongside any per-type metadata entries registered via `shell.register_metadata(...)` (such as `text/html.prose` registered by Rustygate). `LiveSink` shares one `LineBuffer` across `stdout` and `stderr` so partial output flushes in order on stream switches (`stdout` ↔ `stderr`), before stdin prompts, and before emitting display, `execute_result`, and `clear_output` events live, dropping output during `silent=True` runs.
 
-The adapter's input callback crosses into Rust, which sends `input_request` to the client and blocks only the calling Python thread until `input_reply`. An interrupt aborts the request with `KeyboardInterrupt`.
+`LiveSink` streams via `kernel.stream`, emits display/result/clear messages via `kernel.iopub.send`, and requests stdin via `kernel.request_input`, which crosses into Rust to send `input_request` and block only the calling Python thread until `input_reply`. An interrupt aborts the request with `KeyboardInterrupt`.
 
 ## Concurrent execution
 
@@ -84,7 +84,7 @@ Each language session executes one cell at a time. Completion, inspection, histo
 
 `debug/dap.py` implements Python-specific Jupyter DAP requests in front of `debugpy`, holding a direct reference to the shared `ZMQInteractiveShell` so control-channel requests (including Solveit's `inspectVariables` sidebar) work on threads with no active execution. `kernmini`'s Rust `DapClient` owns byte-framed TCP, request correlation, timeouts, events, and connection failure.
 
-`inspectVariables` lists `user_ns` without `user_ns_hidden` names (`In`, `Out`, etc.) or names starting with `_`, formatting each value with `repr` truncated to 200 characters. `debug/cells.py` hashes cell source with `ipykernel`'s Murmur2 algorithm and seed (`KERNMINI_CELL_NAME` overrides the filename).
+`inspectVariables` lists `shell.user_vars()` (excluding `_`-prefixed names and unchanged hidden bindings like `In` and `Out`), formatting each value with `repr` truncated to 200 characters. `debug/cells.py` hashes cell source with `ipykernel`'s Murmur2 algorithm and seed (`KERNMINI_CELL_NAME` overrides the filename).
 
 ## Environment variables
 
