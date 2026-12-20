@@ -28,7 +28,7 @@ class Debugger:
     "Jupyter Debug Adapter Protocol (DAP) handler backed by `debugpy` and `kernmini`'s `DapClient`."
 
     def __init__(self,
-        shell, # Shared `InteractiveShell` instance used for namespace and formatting
+        shell, # Shared `Shell` instance used for namespace and formatting
         event_callback=None, # Optional callable receiving DAP event dicts live; otherwise events queue per request
         *,
         kernel_modules: list[str] | None = None, # Internal file paths excluded from stepping when `filter_internal_frames=True`
@@ -198,7 +198,7 @@ class Debugger:
         ip = self.shell
         if ip is None: return self._fail(request, "no shell", body={"variables": []})
         variables = [dict(name=k, value=_safe_repr(v), type=type(v).__name__, evaluateName=k, variablesReference=0)
-            for k, v in list(ip.user_ns.items()) if not k.startswith("_") and k not in ip.user_ns_hidden]
+            for k, v in ip.user_vars().items()]
         return self._ok(request, variables=variables)
 
     def _rich_inspect_variables(self, request: dict) -> dict:
@@ -216,7 +216,7 @@ class Debugger:
         if self.stopped_threads and args.get("frameId") is not None:
             frame_id = args.get("frameId")
             if not isinstance(frame_id, int): return self._fail(request, "invalid frame", body=self.empty_rich)
-            code = f"get_ipython().display_formatter.format({var_name})"
+            code = f"get_ipython().format({var_name})"
             try:
                 payload = self._request_payload("evaluate", dict(expression=code, frameId=frame_id, context="clipboard"))
                 reply = self.client.send_request(payload)
@@ -228,8 +228,8 @@ class Debugger:
                 return self._ok(request, **body)
             return self._fail(request, "evaluate failed", body=self.empty_rich)
 
-        if var_name in ip.user_ns:
-            data, md = ip.display_formatter.format(ip.user_ns[var_name])
+        if var_name in ip.ns:
+            data, md = ip.format(ip.ns[var_name])
             return self._ok(request, data=data, metadata=md)
         return self._fail(request, "not found", body=self.empty_rich)
 

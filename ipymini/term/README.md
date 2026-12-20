@@ -1,6 +1,6 @@
 # ipymini.term
 
-Live IO sink, display formatter, and stream adapters for `ipymini`:
+Live IO sink, display metadata hook, and stream adapters for `ipymini`:
 
-- `streams.py`: `MiniStream`, a line-buffered live stream adapter.
-- `display.py`: `MiniDisplayFormatter` (`full` metadata and MRO-merged `type_metadata`) and `LiveSink`, bridging `ipycore`'s ContextVar `IOSink` stack to `kernmini`.
+- `streams.py`: `LineBuffer` and `MiniStream`, line-buffered live stream adapters sharing ordering across stdout and stderr.
+- `display.py`: `full_metadata` (registered via `shell.register_metadata`) and `LiveSink`, bridging `ipycore`'s ContextVar `IOSink` stack to `kernmini`.
