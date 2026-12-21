@@ -21,11 +21,10 @@ def _install_kernelspec(argv: list[str]):
     scope.add_argument("--prefix", help="Install into a given prefix")
     args = parser.parse_args(argv)
 
-    if args.sys_prefix and args.prefix: raise SystemExit("--sys-prefix and --prefix are mutually exclusive")
     prefix = args.prefix or (sys.prefix if args.sys_prefix else None)
 
     kernel_dir = Path(__file__).resolve().parents[1] / "share" / "jupyter" / "kernels" / "py"
-    install_kernelspec_dir(kernel_dir, "py", user=bool(args.user), prefix=prefix)
+    install_kernelspec_dir(kernel_dir, "py", user=args.user, prefix=prefix)
 
 
 def main():
