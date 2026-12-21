@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.35
+
+### Bug Fixes
+
+- Fix debugger module paging and port selection ([#63](https://github.com/AnswerDotAI/ipymini/pull/63)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.34
 
 ### New Features
