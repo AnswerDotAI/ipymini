@@ -46,6 +46,9 @@ async def debug_kernel():
 async def test_debugger_features(debug_kernel):
     kc = debug_kernel
     dap = kc.dap
+    modules = (await dap.modules(moduleCount=0))['body']
+    assert len(modules['modules']) == modules['totalModules'] > 2
+    assert (await dap.modules(startModule=1, moduleCount=2))['body']['modules'] == modules['modules'][1:3]
 
     var_name = "text"
     value = "Hello the world"
@@ -79,24 +82,22 @@ g()
     assert info["isStarted"] and any(b["source"] == source and b["breakpoints"] == [{"line": 7}] for b in info["breakpoints"])
     assert source.startswith(info["tmpFilePrefix"]) and source.endswith(info["tmpFileSuffix"])
 
+    async def step(command, thread_id):
+        reply = await command(threadId=thread_id)
+        assert reply.get('success'), reply
+        stopped = await wait_stop(kc)
+        thread_id = stopped['content']['body'].get('threadId', thread_id)
+        return thread_id, await get_stack_frames(dap, thread_id)
     c = kc.reply(code, timeout=30)
     stopped = await wait_stop(kc)
     assert stopped["content"]["body"]["reason"] == "breakpoint", f"stopped: {stopped}"
     thread_id = stopped["content"]["body"]["threadId"]
     frames = await get_stack_frames(dap, thread_id)
     assert frames[0]["line"] == 7 and frames[0]["source"]["path"] == source, frames
-    stepped = await dap.stepIn(threadId=thread_id)
-    assert stepped.get("success"), f"stepIn failed: {stepped}"
-    stopped = await wait_stop(kc)
-    thread_id = stopped["content"]["body"].get("threadId", thread_id)
-    frames = await get_stack_frames(dap, thread_id)
+    thread_id, frames = await step(dap.stepIn, thread_id)
     assert frames and frames[0]["name"] == "f", f"frames: {frames}"
 
-    reply = await dap.next(threadId=thread_id)
-    assert reply.get("success"), f"next failed: {reply}"
-    stopped = await wait_stop(kc)
-    thread_id = stopped["content"]["body"].get("threadId", thread_id)
-    frames = await get_stack_frames(dap, thread_id)
+    thread_id, frames = await step(dap.next, thread_id)
     frame_id = frames[0]["id"]
     scopes = await get_scopes(dap, frame_id)
     locals_ = await get_scope_vars(dap, scopes, "Locals")
@@ -112,14 +113,10 @@ g()
     globals_ = await get_scope_vars(dap, scopes, "Globals")
     assert any(v for v in globals_ if v["name"] == "c_copy"), f"globals: {globals_}"
 
-    reply = await dap.stepOut(threadId=thread_id)
-    assert reply.get("success"), f"stepOut failed: {reply}"
-    stopped = await wait_stop(kc)
-    thread_id = stopped["content"]["body"].get("threadId", thread_id)
-    frames = await get_stack_frames(dap, thread_id)
+    thread_id, frames = await step(dap.stepOut, thread_id)
     assert frames and frames[0]["name"] != "f", f"frames: {frames}"
 
-    await continue_debugger(kc, stopped)
+    await dap.continue_(threadId=thread_id)
     assert (await c)["content"]["status"] == "ok"
 
     reply = await dap.disconnect(restart=False, terminateDebuggee=False)

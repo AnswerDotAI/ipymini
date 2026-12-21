@@ -5,7 +5,7 @@ Metadata commands (`configurationDone`, `debugInfo`, `dumpCell`, `inspectVariabl
 # - order: 1
 # - title: DAP debugger
 
-import logging, os, socket, sys, threading
+import logging, os, sys, threading
 
 from fastcore.basics import nested_idx
 from fastcore.xtras import truncstr
@@ -22,6 +22,10 @@ def _safe_repr(o, max_len=200):
     except Exception as e: return f"<repr error: {e}>"
 
 log = logging.getLogger("ipymini.debug")
+
+def _arguments(request):
+    args = request.get("arguments")
+    return args if isinstance(args, dict) else {}
 
 
 class Debugger:
@@ -52,40 +56,26 @@ class Debugger:
         self.just_my_code = debug_just_my_code
         self.filter_internal_frames = filter_internal_frames
         self.empty_rich = {"data": {}, "metadata": {}}
-        self.simple_handlers = dict(configurationDone=lambda r: self._ok(r), debugInfo=self._debug_info, inspectVariables=self._inspect_variables)
-        self.simple_handlers.update(richInspectVariables=self._rich_inspect_variables, copyToGlobals=self._copy_to_globals)
-        self.simple_handlers.update(modules=self._modules, source=self._source, dumpCell=self._dump_cell)
-        self.no_start_commands = {"configurationDone", "debugInfo", "dumpCell", "inspectVariables", "modules", "source"}
-
-    def _get_free_port(self) -> int:
-        "Select a free localhost TCP port."
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        sock.close()
-        return port
+        self.simple_handlers = dict(configurationDone=self._ok, debugInfo=self._debug_info, inspectVariables=self._inspect_variables,
+            richInspectVariables=self._rich_inspect_variables, copyToGlobals=self._copy_to_globals,
+            modules=self._modules, source=self._source, dumpCell=self._dump_cell)
 
     def _ensure_started(self):
         if self.adapter_started: return
-        if self.port is not None:
-            self.client.connect(self.host, self.port)
-            self.adapter_started = True
-            return
-        port = self._get_free_port()
-        import debugpy
-        debugpy.listen((self.host, port))
-        self.client.connect(self.host, port)
-        self.port = port
+        if self.port is None:
+            import debugpy
+            self.host, self.port = debugpy.listen(0)
+        self.client.connect(self.host, self.port)
         self.adapter_started = True
 
     def _handle_event(self, msg: dict):
-        if msg.get("event") == "initialized": self.initialized.set()
-        elif msg.get("event") == "stopped":
+        event = msg.get("event")
+        if event == "initialized": self.initialized.set()
+        elif event in ("stopped", "continued"):
             thread_id = nested_idx(msg, "body", "threadId")
-            if isinstance(thread_id, int): self.stopped_threads.add(thread_id)
-        elif msg.get("event") == "continued":
-            thread_id = nested_idx(msg, "body", "threadId")
-            if isinstance(thread_id, int): self.stopped_threads.discard(thread_id)
+            if isinstance(thread_id, int):
+                if event == "stopped": self.stopped_threads.add(thread_id)
+                else: self.stopped_threads.discard(thread_id)
         if self.event_callback: self.event_callback(msg)
         else: self.events.append(msg)
 
@@ -94,44 +84,40 @@ class Debugger:
     ) -> tuple[dict, list]: # `(response, events)` pair for the Jupyter `debug_reply` and queued DAP events
         "Dispatch a DAP `request` locally or through `debugpy` and return its response plus queued events."
         self.events = []
+        return self._dispatch(request), self.events
+
+    def _dispatch(self, request):
         command = request.get("command")
-        if not isinstance(command, str) or not command: return self._fail(request, "missing command"), self.events
+        if not isinstance(command, str) or not command: return self._fail(request, "missing command")
         if command == "terminate":
-            if self.adapter_started or self.started: self._reset_session()
-            return self._ok(request), self.events
-        handler = self.simple_handlers.get(command)
-        if handler is not None and command in self.no_start_commands: return handler(request), self.events
+            if self.adapter_started: self._reset_session()
+            return self._ok(request)
+        if handler := self.simple_handlers.get(command): return handler(request)
         self._ensure_started()
-        if handler is not None: return handler(request), self.events
-
-        if command == "attach":
-            arguments = request.get("arguments") or {}
-            arguments["connect"] = {"host": self.host, "port": self.port}
-            arguments["logToFile"] = True
-            if not self.just_my_code: arguments["debugOptions"] = ["DebugStdLib"]
-            if self.filter_internal_frames and self.kernel_modules: arguments["rules"] = [{"path": path, "include": False} for path in self.kernel_modules]
-            request["arguments"] = arguments
-            req_seq, waiter = self.client.send_request_async(request)
-            if self.initialized.wait(timeout=10.0):
-                config = self._request_payload("configurationDone")
-                try: self.client.send_request(config, timeout=10.0)
-                except TimeoutError: log.warning("debugpy configurationDone timed out")
-            response = self.client.wait_for_response(req_seq, waiter, timeout=10.0)
-            if response.get("success"): self.started = True
-            return response or {}, self.events
-
-        if command == "setBreakpoints":
-            response = self.client.send_request(request)
-            if response.get("success"):
-                src = nested_idx(request, "arguments", "source", "path")
-                if src:
-                    bps = nested_idx(response, "body", "breakpoints") or []
-                    self.breakpoint_list[src] = [{"line": bp["line"]} for bp in bps if isinstance(bp, dict) and "line" in bp]
-            return response or {}, self.events
-
+        if command == "attach": return self._attach(request)
         response = self.client.send_request(request)
-        if command == "disconnect" and (self.adapter_started or self.started): self._reset_session()
-        return response or {}, self.events
+        if command == "disconnect": self._reset_session()
+        elif command == "setBreakpoints" and response.get("success"):
+            src = nested_idx(request, "arguments", "source", "path")
+            if src:
+                bps = nested_idx(response, "body", "breakpoints") or []
+                self.breakpoint_list[src] = [{"line": bp["line"]} for bp in bps if isinstance(bp, dict) and "line" in bp]
+        return response
+
+    def _attach(self, request):
+        arguments = _arguments(request)
+        arguments["connect"] = {"host": self.host, "port": self.port}
+        arguments["logToFile"] = True
+        if not self.just_my_code: arguments["debugOptions"] = ["DebugStdLib"]
+        if self.filter_internal_frames and self.kernel_modules: arguments["rules"] = [{"path": path, "include": False} for path in self.kernel_modules]
+        request["arguments"] = arguments
+        req_seq, waiter = self.client.send_request_async(request)
+        if self.initialized.wait(timeout=10.0):
+            try: self._request("configurationDone")
+            except TimeoutError: log.warning("debugpy configurationDone timed out")
+        response = self.client.wait_for_response(req_seq, waiter)
+        if response.get("success"): self.started = True
+        return response
 
     def _reset_session(self):
         self.client.close()
@@ -151,23 +137,15 @@ class Debugger:
         debugpy.trace_this_thread(True)
         self.traced_threads.add(thread_id)
 
-    def _request_payload(self, command: str, arguments: dict | None = None, seq: int | None = None) -> dict:
-        "Build a DAP request payload for `command`."
-        if arguments is None: arguments = {}
-        request = dict(type="request", command=command, arguments=arguments)
-        if seq is not None: request["seq"] = seq
-        return request
+    def _request(self, command, **arguments):
+        self._ensure_started()
+        return self.client.send_request(dict(type="request", command=command, arguments=arguments))
 
-    def _response(self, request: dict, success: bool, body: dict | None = None, message: str | None = None) -> dict:
-        "Build a DAP response dict for `request`."
-        reply = dict(type="response", request_seq=request.get("seq"), success=bool(success), command=request.get("command"))
-        if message: reply["message"] = message
-        if body is not None: reply["body"] = body
-        return reply
+    def _response(self, request, success, body):
+        return dict(type="response", request_seq=request.get("seq"), success=success, command=request.get("command"), body=body)
 
-    def _ok(self, request: dict, **body) -> dict: return self._response(request, True, body=body or {})
-
-    def _fail(self, request: dict, message: str, body: dict | None = None) -> dict: return self._response(request, False, body=body or {}, message=message)
+    def _ok(self, request, **body): return self._response(request, True, body)
+    def _fail(self, request, message, body=None): return self._response(request, False, body or {}) | dict(message=message)
 
     def _dump_cell(self, request: dict) -> dict:
         "Write debug cell to disk and return its path."
@@ -203,7 +181,7 @@ class Debugger:
 
     def _rich_inspect_variables(self, request: dict) -> dict:
         "Return rich variable data, including frame-based rendering."
-        args = request.get("arguments", {}) if isinstance(request.get("arguments"), dict) else {}
+        args = _arguments(request)
         var_name = args.get("variableName")
         if not isinstance(var_name, str): return self._fail(request, "invalid variable name", body=self.empty_rich)
         if not var_name.isidentifier():
@@ -217,9 +195,7 @@ class Debugger:
             frame_id = args.get("frameId")
             if not isinstance(frame_id, int): return self._fail(request, "invalid frame", body=self.empty_rich)
             code = f"get_ipython().format({var_name})"
-            try:
-                payload = self._request_payload("evaluate", dict(expression=code, frameId=frame_id, context="clipboard"))
-                reply = self.client.send_request(payload)
+            try: reply = self._request('evaluate', expression=code, frameId=frame_id, context="clipboard")
             except TimeoutError: return self._fail(request, "timeout", body=self.empty_rich)
             if reply.get("success"):
                 try: repr_data, repr_metadata = eval(nested_idx(reply, "body", "result") or "", {}, {})
@@ -235,32 +211,22 @@ class Debugger:
 
     def _copy_to_globals(self, request: dict) -> dict:
         "Copy a frame variable into globals via setExpression."
-        args = request.get("arguments", {}) if isinstance(request.get("arguments"), dict) else {}
+        args = _arguments(request)
         dst_var_name = args.get("dstVariableName")
         src_var_name = args.get("srcVariableName")
         src_frame_id = args.get("srcFrameId")
         if not (isinstance(dst_var_name, str) and isinstance(src_var_name, str) and isinstance(src_frame_id, int)):
             return self._fail(request, "invalid arguments")
-        expression = f"globals()['{dst_var_name}']"
-        try:
-            payload = self._request_payload("setExpression", dict(expression=expression, value=src_var_name, frameId=src_frame_id))
-            reply = self.client.send_request(payload)
+        try: return self._request('setExpression', expression=f"globals()[{dst_var_name!r}]", value=src_var_name, frameId=src_frame_id)
         except TimeoutError: return self._fail(request, "timeout")
-        return reply
 
     def _modules(self, request: dict) -> dict:
         "Return module list for DAP `modules` request."
-        args = request.get("arguments", {})
-        if not isinstance(args, dict): args = {}
-        modules = list(sys.modules.values())
-        start_module = int(args.get("startModule", 0) or 0)
-        module_count = args.get("moduleCount")
-        if module_count is None: module_count = len(modules)
-        else: module_count = int(module_count)
-        mods = []
-        end = min(len(modules), start_module + module_count)
-        for i in range(start_module, end):
-            module = modules[i]
-            filename = getattr(getattr(module, "__spec__", None), "origin", None)
-            if filename and filename.endswith(".py"): mods.append(dict(id=i, name=module.__name__, path=filename))
-        return self._ok(request, modules=mods, totalModules=len(modules))
+        args = _arguments(request)
+        start = int(args.get("startModule") or 0)
+        count = int(args.get("moduleCount") or 0)
+        modules = []
+        for i,m in enumerate(list(sys.modules.values())):
+            path = getattr(getattr(m, "__spec__", None), "origin", None)
+            if path and path.endswith(".py"): modules.append(dict(id=i, name=m.__name__, path=path))
+        return self._ok(request, modules=modules[start:start+count if count else None], totalModules=len(modules))

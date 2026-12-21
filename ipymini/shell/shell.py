@@ -96,27 +96,22 @@ class MiniShell:
     ) -> dict: # Execute reply fields (`error`, `user_expressions`, `payload`)
         "Execute `code` (or a metadata kernel operation) and return errors, `user_expressions`, and `payload`."
         if _debug: _dbg(f"execute start: {code[:30]!r}...")
-        res, raised, user_expr, error = None, None, {}, None
+        user_expr, error = {}, None
         sink = LiveSink(self.kernel, silent=silent, allow_stdin=allow_stdin)
         with self.session.bind(sink, count=execution_count) as ctx:
             try:
                 self.debugger.trace_current_thread()
                 if op := self._op(): await self._run_op(*op)
-                else: res = await self.ipy.arun(code, store_history=store_history, silent=silent)
-                if (res is None or res.error is None) and user_expressions: user_expr = self.ipy.user_expressions(user_expressions)
-            # Propagate task cancellation to kernmini; convert all other BaseExceptions (incl. KeyboardInterrupt/SystemExit) to error replies.
-            except asyncio.CancelledError: raise
-            except BaseException as exc: raised = exc
-            if raised is not None or (res is not None and res.error is not None):
-                if raised is None and res.evalue is not None and res.traceback is not None:
-                    error = dict(ename=type(res.error).__name__, evalue=res.evalue, traceback=res.traceback)
                 else:
-                    try: error = self.ipy.format_error(raised if raised is not None else res.error)
-                    except KeyboardInterrupt as ki: error = self.ipy.format_error(ki, chain=False)
+                    res = await self.ipy.arun(code, store_history=store_history, silent=silent)
+                    if not res.ok: error = dict(ename=type(res.error).__name__, evalue=res.evalue, traceback=res.traceback)
+                if error is None and user_expressions: user_expr = self.ipy.user_expressions(user_expressions)
+            except asyncio.CancelledError: raise
+            except BaseException as exc:
+                try: error = self.ipy.format_error(exc)
+                except KeyboardInterrupt as ki: error = self.ipy.format_error(ki, chain=False)
             if _debug and error is not None: _dbg(f"execute: error {error['ename']}: {error['evalue']}")
-            payload = list(ctx.payloads)
-
-        return dict(error=error, user_expressions={} if raised is not None else user_expr, payload=payload)
+            return dict(error=error, user_expressions=user_expr, payload=list(ctx.payloads))
 
     def kernel_info(self) -> dict: # `kernel_info_reply` fields (`implementation`, `supported_features`, `language_info`)
         "Return `ipymini`'s contribution to `kernel_info_reply`."
