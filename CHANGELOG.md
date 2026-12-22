@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.36
+
+### Bug Fixes
+
+- Remove duplicate modules from the debugger ([#64](https://github.com/AnswerDotAI/ipymini/pull/64)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.35
 
 ### Bug Fixes
