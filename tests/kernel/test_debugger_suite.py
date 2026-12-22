@@ -47,7 +47,7 @@ async def test_debugger_features(debug_kernel):
     kc = debug_kernel
     dap = kc.dap
     modules = (await dap.modules(moduleCount=0))['body']
-    assert len(modules['modules']) == modules['totalModules'] > 2
+    assert len({m['name'] for m in modules['modules']}) == len(modules['modules']) == modules['totalModules'] > 2
     assert (await dap.modules(startModule=1, moduleCount=2))['body']['modules'] == modules['modules'][1:3]
 
     var_name = "text"
