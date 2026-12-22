@@ -226,7 +226,8 @@ class Debugger:
         start = int(args.get("startModule") or 0)
         count = int(args.get("moduleCount") or 0)
         modules = []
-        for i,m in enumerate(list(sys.modules.values())):
+        for i,(name,m) in enumerate(sys.modules.copy().items()):
+            if name != getattr(m, "__name__", None): continue  # Skip aliases such as IPython.core.page for ipycore.page.
             path = getattr(getattr(m, "__spec__", None), "origin", None)
-            if path and path.endswith(".py"): modules.append(dict(id=i, name=m.__name__, path=path))
+            if isinstance(path, str) and path.endswith(".py"): modules.append(dict(id=i, name=name, path=path))
         return self._ok(request, modules=modules[start:start+count if count else None], totalModules=len(modules))

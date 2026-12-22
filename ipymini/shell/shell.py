@@ -7,7 +7,7 @@ One shared `ZMQInteractiveShell` serves the primary session and every subshell; 
 
 import asyncio, os, sys
 from contextlib import contextmanager, nullcontext
-from importlib.metadata import PackageNotFoundError, version
+from functools import cache
 from typing import Callable
 
 # Ensure debugpy avoids sys.monitoring mode, which can stall kernel threads.
@@ -48,6 +48,13 @@ def _sig_json(s) -> dict:
 
 class ZMQInteractiveShell(Shell):
     "Shared kernel shell named `ZMQInteractiveShell` for third-party notebook detection."
+
+
+@cache
+def _impl_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+    try: return version("ipymini")
+    except PackageNotFoundError: return "0.0.0+local"
 
 
 def _guard_ast(shell, code_ast):
@@ -115,10 +122,8 @@ class MiniShell:
 
     def kernel_info(self) -> dict: # `kernel_info_reply` fields (`implementation`, `supported_features`, `language_info`)
         "Return `ipymini`'s contribution to `kernel_info_reply`."
-        try: impl_version = version("ipymini")
-        except PackageNotFoundError: impl_version = "0.0.0+local"
         pyver = ".".join(str(x) for x in sys.version_info[:3])
-        return dict(implementation="ipymini", implementation_version=impl_version, banner="ipymini", supported_features=list(ops),
+        return dict(implementation="ipymini", implementation_version=_impl_version(), banner="ipymini", supported_features=list(ops),
             language_info=dict(name="python", version=pyver, mimetype="text/x-python", file_extension=".py",
                 pygments_lexer="python", codemirror_mode={"name": "ipython", "version": 3}, nbconvert_exporter="python"))
 
