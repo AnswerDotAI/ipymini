@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.37
+
+### New Features
+
+- Keep completion and inspection responsive while a cell is running ([#65](https://github.com/AnswerDotAI/ipymini/pull/65)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.36
 
 ### Bug Fixes
