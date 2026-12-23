@@ -152,22 +152,22 @@ class MiniShell:
         msg = dict(header=dict(msg_type=msg_type), content=content, buffers=buffers)
         getattr(self.comm_manager, msg_type)(None, None, msg)
 
-    async def complete(self, code: str, cursor_pos: int | None = None) -> dict:
+    def complete(self, code: str, cursor_pos: int | None = None) -> dict:
         "Return a Jupyter `complete_reply` dict via `ipycore` (magics, paths, and `jety`), preserving spans and experimental metadata."
         pos = len(code) if cursor_pos is None else cursor_pos
-        completions = await self.ipy.acomplete(code, pos)
+        completions = self.ipy.complete(code, pos)
         start, end = (completions[0].start, completions[0].end) if completions else (pos, pos)
         exp = [dict(start=c.start, end=c.end, text=c.text, type=c.type, signature=c.signature) for c in completions]
         return dict(matches=[c.text for c in completions], cursor_start=start, cursor_end=end,
             metadata={experimental_completions_key: exp}, status="ok")
 
-    async def inspect(self,
+    def inspect(self,
         code: str, # Source buffer containing the expression to inspect
         cursor_pos: int | None = None, # Cursor offset in `code` (defaults to end of string)
         detail_level: int = 0, # Detail level (`0` for brief, `1` for full source)
     ) -> dict: # Jupyter `inspect_reply` dict with `status`, `found`, `data`, and `metadata`
         "Return `text/plain` help and Monaco camelCase `application/json` signature help via `ipycore` and `jety`."
-        info = await self.ipy.ainspect(code, cursor_pos, detail_level)
+        info = self.ipy.inspect(code, cursor_pos, detail_level)
         bundle = {}
         if info.text: bundle["text/plain"] = info.text
         if info.signatures:

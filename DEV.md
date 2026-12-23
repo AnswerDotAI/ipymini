@@ -25,7 +25,7 @@ User-facing installation and kernelspec instructions are in `README.md`. `kernmi
 
 Each adapter holds its own `ipycore.Session` (`execution_count` and `last_result`) and `NativeKernel` handle (`stream`, `request_input`, `iopub`, `current_metadata`). `ipycore` isolates per-request state (bound session, wire count, payloads) via `session.bind(...)`, per-cell state via its internal run context, and stream/stdin/display/silent delivery via its ContextVar `IOSink` stack.
 
-The primary session runs on a persistent `loopmini` loop in the Python main thread. Each child subshell runs on its own OS thread and persistent `loopmini` loop. `kernmini`'s Tokio runtime drives protocol and control work independently, so a synchronous Python cell cannot block the kernel engine or another subshell.
+The main shell and the subshells run on separate threads. All subshells use the same persistent event loop. A suspended child lets siblings run, and they can share an async client across sessions. Blocking Python in one child blocks the others, but not the main loop or kernmini's Tokio router.
 
 The executable requests process-group ownership. On POSIX this isolates the kernel and lets `kernmini` terminate user-created child processes during shutdown. `kernmini` also watches the original parent PID.
 
@@ -61,9 +61,9 @@ An interrupt raises `KeyboardInterrupt` inside `kernmini.user_code()` for synchr
 
 ## Concurrent execution
 
-Each language session executes one cell at a time. Completion, inspection, history, comms, debugging, and control requests remain responsive while it runs.
+Each language session executes one cell at a time. Kernmini calls `complete` and `inspect` on blocking workers, independently of both execution loops. Native code holding the GIL can still delay replies.
 
-`subshell()` temporarily routes subsequent execute requests from the same client session to a child subshell on its own thread and loop while sharing the kernel's single `ZMQInteractiveShell`. `sidecar()` uses the same routing mechanism on the persistent named `sidecar` subshell. Both helpers are available through `from ipymini import sidecar, subshell` and `get_ipython().kernel`.
+From the main shell, `subshell()` temporarily routes subsequent execute requests from that client session to a new child. `sidecar()` uses the same routing mechanism on the persistent named `sidecar` subshell. Both helpers are available through `from ipymini import sidecar, subshell` and `get_ipython().kernel`.
 
 `kernmini` also recognizes `priority` and `hold` execute metadata.
 
@@ -75,8 +75,8 @@ Each language session executes one cell at a time. Completion, inspection, histo
 
 `MiniShell.complete`, `MiniShell.inspect`, `MiniShell.is_complete`, and `MiniShell.history` delegate directly to `ipycore`:
 
-- `complete` awaits `shell.acomplete(code, cursor_pos)` (handling `%`/`%%` magics, filesystem paths with `path`/`folder` types, and `jety` live + static `ty` completions), preserving ranked order, spans (including dict keys where `end > cursor_pos`), and standard `_jupyter_types_experimental` metadata (`start`, `end`, `text`, `type`, `signature`).
-- `inspect` awaits `shell.ainspect(code, cursor_pos, detail_level)` once, returning `text/plain` help (with `fastcore.docments`) and Monaco camelCase `application/json` signature help (`signatures`, `parameters` with `{label, documentation: {value}}`, `activeSignature`, and `activeParameter` omitted when unmatched).
+- `complete` calls `shell.complete(code, cursor_pos)` (handling `%`/`%%` magics, filesystem paths with `path`/`folder` types, and `jety` live + static `ty` completions), preserving ranked order, spans (including dict keys where `end > cursor_pos`), and standard `_jupyter_types_experimental` metadata (`start`, `end`, `text`, `type`, `signature`).
+- `inspect` calls `shell.inspect(code, cursor_pos, detail_level)`, returning `text/plain` help (with `fastcore.docments`) and Monaco camelCase `application/json` signature help (`signatures`, `parameters` with `{label, documentation: {value}}`, `activeSignature`, and `activeParameter` omitted when unmatched).
 - Inline `?` and `??` help runs through `ipycore` and publishes inline `display_data` (honouring `show_in_pager` hooks such as Rustygate's), with no legacy `page` payload.
 - History is append-ordered and in-memory on `ipycore`'s `HistoryManager` (`tail`, `range`, `search`, cleared on restart).
 
