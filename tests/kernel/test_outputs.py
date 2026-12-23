@@ -44,6 +44,13 @@ get_ipython().register_metadata(f'{_ProseTable.__module__}.{_ProseTable.__qualna
         assert r_falsy['content']['status'] == 'error' and r_falsy['content']['ename'] == '_FalsyErr'
         assert await kc.eval_expr('ue_ran') is False
 
+        reply, outputs = await kc.exec_drain('''class _BadMarkdown(list):
+    def _repr_markdown_(self): raise AttributeError('bad markdown')
+_BadMarkdown(['demo'])''')
+        assert 'demo' in iopub_msgs(outputs, 'execute_result')[0]['content']['data']['text/plain']
+        assert iopub_msgs(outputs, 'error')[0]['content']['ename'] == 'AttributeError'
+        assert reply['content']['status'] == 'error'
+
         await kc.exec_ok(f'''from pathlib import Path
 from IPython.display import Markdown
 p = Path({str(tmp_path/'display.md')!r})
