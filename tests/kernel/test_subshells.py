@@ -99,6 +99,15 @@ child_task = asyncio.create_task(child_later())
                     for _, messages in results:
                         assert messages[-1]['msg_type'] == 'status' and messages[-1]['content']['execution_state'] == 'idle'
                     await kc.exec_ok('1+1', subshell_id=failing)
+                first = kc.reply("sibling_gate = asyncio.Event()\nprint('first', flush=True)\nawait sibling_gate.wait()\nprint('done')", subshell_id=sid)
+                await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'first' in m['content']['text'])
+                second = kc.reply("print('second', flush=True)\nawait asyncio.Event().wait()", subshell_id=extra)
+                await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'second' in m['content']['text'])
+                await kc.ctl.delete_subshell(subshell_id=extra)
+                resumed = kc.reply("assert asyncio.get_running_loop() is cap_loop\nsibling_gate.set()\nprint('resumed')", subshell_id=extra)
+                (a, out), (b, _), (c, again) = await gather_outputs(kc, first, second, resumed)
+                assert b['content']['ename'] == 'KeyboardInterrupt' and a['content']['status'] == c['content']['status'] == 'ok'
+                assert stream_text(out).strip() == 'done' and stream_text(again).strip() == 'resumed'
             finally: await kc.ctl.delete_subshell(subshell_id=extra)
 
             await kc.exec_ok("""import ast, contextvars
@@ -164,13 +173,20 @@ with get_ipython().kernel.subshell():
 
 async def test_deleting_busy_subshell_allows_recreation():
     async with mini_kernel() as (km, kc):
-        await kc.exec_ok('import threading\ncleanup_gate = threading.Event()')
+        await kc.exec_ok('import asyncio, threading\ncleanup_gate = threading.Event()')
         sid = (await kc.ctl.create_subshell())['content']['subshell_id']
-        running = kc.reply("try:\n    print('running', flush=True)\n    while True: pass\nfinally:\n    print('cleaning-up', flush=True)\n    cleanup_gate.wait(5)", subshell_id=sid)
+        running = kc.reply("""old_loop = asyncio.get_running_loop()
+try:
+    print('running', flush=True)
+    while True: pass
+finally:
+    print('cleaning-up', flush=True)
+    cleanup_gate.wait()""", subshell_id=sid)
         await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'running' in m['content']['text'])
         deleting = asyncio.create_task(kc.ctl.delete_subshell(subshell_id=sid))
         await wait_iopub(kc, lambda m: m['msg_type'] == 'stream' and 'cleaning-up' in m['content']['text'])
-        late = kc.reply('recreated = True', subshell_id=sid)
+        # The blocked child loop can't start its replacement until the router lets the parent through.
+        late = kc.reply('assert asyncio.get_running_loop() is old_loop', subshell_id=sid)
         await kc.exec_ok('cleanup_gate.set()')
         assert (await deleting)['content']['status'] == 'ok'
         old, new = await gather_outputs(kc, running, late)
