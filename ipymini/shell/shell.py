@@ -200,7 +200,7 @@ class MiniShell:
         if hist_access_type not in ("tail", "range", "search"): return {"status": "ok", "history": []}
         hist = self.ipy.history(hist_access_type, output=output, raw=raw, session=session, start=start, stop=stop,
             n=n, pattern=pattern, unique=unique, include_latest=True)
-        return {"status": "ok", "history": list(hist)}
+        return {"status": "ok", "history": hist}
 
     def debug_request(self, request: dict) -> dict:
         "Handle a Jupyter `debug_request` DAP message via `self.debugger`, returning `{'response': ..., 'events': ...}`."
