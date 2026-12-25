@@ -13,7 +13,7 @@ dependencies = [
   "ipycore[ty]>=0.1.6",
   "kernmini>=0.1.31",
 ]
-version = "0.1.39"
+version = "0.1.40"
 
 [project.optional-dependencies]
 dev = [
