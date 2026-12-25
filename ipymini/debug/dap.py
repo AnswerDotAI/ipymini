@@ -89,17 +89,16 @@ class Debugger:
     def _dispatch(self, request):
         command = request.get("command")
         if not isinstance(command, str) or not command: return self._fail(request, "missing command")
-        if command == "terminate":
-            if self.adapter_started: self._reset_session()
-            return self._ok(request)
+        if command in ("terminate", "disconnect"):
+            if not self.adapter_started: return self._ok(request)
+            try: return self._ok(request) if command == "terminate" else self.client.send_request(request)
+            finally: self._reset_session()
         if handler := self.simple_handlers.get(command): return handler(request)
         self._ensure_started()
         if command == "attach": return self._attach(request)
         response = self.client.send_request(request)
-        if command == "disconnect": self._reset_session()
-        elif command == "setBreakpoints" and response.get("success"):
-            src = nested_idx(request, "arguments", "source", "path")
-            if src:
+        if command == "setBreakpoints" and response.get("success"):
+            if src := nested_idx(request, "arguments", "source", "path"):
                 bps = nested_idx(response, "body", "breakpoints") or []
                 self.breakpoint_list[src] = [{"line": bp["line"]} for bp in bps if isinstance(bp, dict) and "line" in bp]
         return response

@@ -30,8 +30,7 @@ _real_stderr = sys.__stderr__
 experimental_completions_key = "_jupyter_types_experimental"
 
 
-def _dbg(*args):
-    if _debug: print("[shell]", *args, file=_real_stderr, flush=True)
+def _dbg(*args): print("[shell]", *args, file=_real_stderr, flush=True)
 
 
 def _param_json(p) -> dict:
@@ -83,16 +82,6 @@ class MiniShell:
         "Bind session state and a `LiveSink` for out-of-cell handlers such as comm callbacks."
         with self.session.bind(LiveSink(self.kernel, silent=False, allow_stdin=allow_stdin)): yield
 
-    def _op(self):
-        "The operation in this execute's metadata, as `(name, params)`, or None for ordinary code."
-        md = self.kernel.current_metadata()
-        return next(((k, md[k]) for k in ops if k in md), None)
-
-    async def _run_op(self, name, params):
-        "Run operation `name`, publishing its result as this execute's `execute_result`."
-        if (res := await run_op(self.ipy, name, params)) is None: return
-        self.ipy.publish_result(*res)
-
     async def execute(self,
         code: str, # Python or notebook-syntax cell source to execute
         silent: bool = False, # Suppress live output and history when True
@@ -108,7 +97,10 @@ class MiniShell:
         with self.session.bind(sink, count=execution_count) as ctx:
             try:
                 self.debugger.trace_current_thread()
-                if op := self._op(): await self._run_op(*op)
+                md = self.kernel.current_metadata()
+                if name := next((k for k in ops if k in md), None):
+                    result = await run_op(self.ipy, name, md[name])
+                    if result is not None: self.ipy.publish_result(*result)
                 else:
                     res = await self.ipy.arun(code, store_history=store_history, silent=silent)
                     if not res.ok: error = dict(ename=type(res.error).__name__, evalue=res.evalue, traceback=res.traceback)
