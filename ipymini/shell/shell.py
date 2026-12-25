@@ -6,7 +6,7 @@ One shared `ZMQInteractiveShell` serves the primary session and every subshell; 
 # - title: MiniShell
 
 import asyncio, os, sys
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from functools import cache
 from typing import Callable
 
@@ -77,10 +77,9 @@ class MiniShell:
         self.is_primary = is_primary
         self.kernel = None
 
-    @contextmanager
-    def output_context(self, *, allow_stdin: bool = False):
-        "Bind session state and a `LiveSink` for out-of-cell handlers such as comm callbacks."
-        with self.session.bind(LiveSink(self.kernel, silent=False, allow_stdin=allow_stdin)): yield
+    def output_context(self, *, allow_stdin: bool = False, silent: bool = False, count: int | None = None):
+        "Bind session state and a `LiveSink` for execution or a comm callback."
+        return self.session.bind(LiveSink(self.kernel, silent=silent, allow_stdin=allow_stdin), count=count)
 
     async def execute(self,
         code: str, # Python or notebook-syntax cell source to execute
@@ -93,8 +92,7 @@ class MiniShell:
         "Execute `code` (or a metadata kernel operation) and return errors, `user_expressions`, and `payload`."
         if _debug: _dbg(f"execute start: {code[:30]!r}...")
         user_expr, error = {}, None
-        sink = LiveSink(self.kernel, silent=silent, allow_stdin=allow_stdin)
-        with self.session.bind(sink, count=execution_count) as ctx:
+        with self.output_context(silent=silent, allow_stdin=allow_stdin, count=execution_count) as ctx:
             try:
                 self.debugger.trace_current_thread()
                 md = self.kernel.current_metadata()
@@ -211,21 +209,23 @@ class MiniShell:
         if self.is_primary: jety.shutdown()
 
 
+def _start_shell(user_ns):
+    shell = ZMQInteractiveShell(ns=user_ns, emit_errors=False, user_code=user_code, guard_ast=_guard_ast,
+        code_name=lambda raw, *_: debug_cell_filename(raw), wrap_command=lambda proc: CommandGroup(proc.pid)).install()
+    shell.register_metadata(object, full_metadata)
+    os.environ.setdefault("MPLBACKEND", ipycore.inline_backend_url())
+    install_io(allow_stdin=False)
+    paths = [path for m in sys.modules.copy().values() if (path := getattr(m, "__file__", None))]
+    return shell, Debugger(shell, kernel_modules=paths)
+
 def make_shell_factory(*, user_ns: dict | None = None) -> Callable[[], MiniShell]:
     "Return a `kernmini` session factory backed by one shared `ZMQInteractiveShell` and per-session `MiniShell` adapters."
     shared = None
 
     def shell_factory() -> MiniShell:
         nonlocal shared
-        if shared is None:
-            shell = ZMQInteractiveShell(ns=user_ns, emit_errors=False, user_code=user_code, guard_ast=_guard_ast,
-                code_name=lambda raw, *_: debug_cell_filename(raw), wrap_command=lambda proc: CommandGroup(proc.pid)).install()
-            shell.register_metadata(object, full_metadata)
-            os.environ.setdefault("MPLBACKEND", ipycore.inline_backend_url())
-            install_io(allow_stdin=False)
-            kernel_modules = [m.__file__ for m in sys.modules.values() if getattr(m, "__file__", None)]
-            shared = shell, Debugger(shell, kernel_modules=kernel_modules)
-            return MiniShell(*shared, is_primary=True)
-        return MiniShell(*shared, is_primary=False)
+        primary = shared is None
+        if primary: shared = _start_shell(user_ns)
+        return MiniShell(*shared, is_primary=primary)
 
     return shell_factory
