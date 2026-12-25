@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.38
+
+### Bug Fixes
+
+- Disconnect the debugger without starting an idle adapter ([#66](https://github.com/AnswerDotAI/ipymini/pull/66)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.37
 
 ### New Features
