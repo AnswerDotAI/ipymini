@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.39
+
+### New Features
+
+- Share output contexts between execution and comm callbacks ([#67](https://github.com/AnswerDotAI/ipymini/pull/67)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.38
 
 ### Bug Fixes
