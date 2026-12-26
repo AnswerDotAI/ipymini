@@ -100,8 +100,7 @@ class MiniShell:
                     result = await run_op(self.ipy, name, md[name])
                     if result is not None: self.ipy.publish_result(*result)
                 else:
-                    res = await self.ipy.arun(code, store_history=store_history, silent=silent)
-                    if not res.ok: error = dict(ename=type(res.error).__name__, evalue=res.evalue, traceback=res.traceback)
+                    error = (await self.ipy.arun(code, store_history=store_history, silent=silent)).error_info
                 if error is None and user_expressions: user_expr = self.ipy.user_expressions(user_expressions)
             except asyncio.CancelledError: raise
             except BaseException as exc:
