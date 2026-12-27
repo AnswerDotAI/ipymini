@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.40
+
+### Bug Fixes
+
+- Preserve rich debugger values and recognize FullString reprs ([#68](https://github.com/AnswerDotAI/ipymini/pull/68)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.39
 
 ### New Features
