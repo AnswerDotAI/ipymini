@@ -1,6 +1,6 @@
 """Live IO sink and display metadata hook for `ipymini`.
 
-`full_metadata` attaches `'full': True` when `obj.full is True` and is registered on `Shell` via `shell.register_metadata(object, full_metadata)`. `LiveSink` routes `ipycore`'s ContextVar stdout, stderr, stdin, display, result, and clear events live through `kernmini`.
+`full_metadata` is registered on `Shell` via `shell.register_metadata(object, full_metadata)`. `LiveSink` routes `ipycore`'s ContextVar stdout, stderr, stdin, display, result, and clear events live through `kernmini`.
 """
 # - order: 1
 # - title: Live IO sink and display metadata
@@ -17,8 +17,9 @@ log = logging.getLogger("ipymini.term")
 
 
 def full_metadata(obj, data: dict, metadata: dict) -> dict:
-    "Attach `'full': True` to `metadata` when `obj.full is True`."
-    return {**metadata, "full": True} if inspect.getattr_static(obj, "full", False) is True else metadata
+    "Mark the output as full if the object or its plain-text representation has `full = True`."
+    if any(inspect.getattr_static(o, 'full', False) is True for o in (obj, data.get('text/plain'))): return {**metadata, 'full': True}
+    return metadata
 
 
 class LiveSink(IOSink):

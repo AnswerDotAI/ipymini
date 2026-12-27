@@ -66,13 +66,13 @@ async def test_debugger_features(debug_kernel):
     assert await kc.eval_expr("dbg_cap.stdout") == "dbg-captured\n"
 
     code = """# leading comment preserved
-def f(a, b):
+def f(a, b, report):
     c = a + b
     return c
 
 def g():
-    return f(2, 3)
-
+    return f(2, 3, JSON({"a":{"b":{"c":2}}}, expanded=True))
+from IPython.display import JSON
 g()
 """
     source = (await dap.dumpCell(code=code))["body"]["sourcePath"]
@@ -104,9 +104,10 @@ g()
     local_names = [v["name"] for v in locals_]
     assert "a" in local_names and "b" in local_names, f"locals: {locals_}"
 
-    reply = await dap.richInspectVariables(variableName="a", frameId=frame_id)
+    reply = await dap.richInspectVariables(variableName="report", frameId=frame_id)
     assert reply.get("success"), f"richInspectVariables failed: {reply}"
-    assert reply["body"]["data"]["text/plain"] == "2", reply
+    assert reply["body"]["data"]["application/json"] == {"a":{"b":{"c":2}}}
+    assert reply["body"]["metadata"]["application/json"]["expanded"]
 
     reply = await dap.copyToGlobals(srcVariableName="c", dstVariableName="c_copy", srcFrameId=frame_id)
     assert reply.get("success"), f"copyToGlobals failed: {reply}"
