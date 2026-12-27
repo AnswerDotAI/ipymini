@@ -13,4 +13,4 @@ __all__ = ["run_kernel", "make_shell_factory"]
 
 def run_kernel(connection_file: str):
     "Run the `ipymini` Jupyter kernel against `connection_file` in its own process group."
-    return run_native(connection_file, make_shell_factory(), own_process_group=True)
+    return run_native(connection_file, make_shell_factory(), own_process_group=True, subshells=True)
