@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.41
+
+### New Features
+
+- Use Kernmini for interruptible awaits and Jety for signature help ([#69](https://github.com/AnswerDotAI/ipymini/pull/69)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.40
 
 ### Bug Fixes
