@@ -37,7 +37,7 @@ Inside that binding, `MiniShell.execute` runs the cell through `await self.ipy.a
 
 `ipycore` formats expression results on the shell (including multiple top-level expressions when `interactivity='all'`, while loops and blocks stay silent and `;` suppresses individual expressions) and delivers them through `LiveSink`, which flushes pending stream text before emitting `display_data`, `update_display_data`, `clear_output`, and `execute_result` via `kernel.iopub.send`. `MiniShell.execute` and `ops.py` route error rendering through `Shell.format_error(...)` inside `user_code()` while the session binding is active and return `error`, `user_expressions`, and `ctx.payloads`; `kernmini` publishes the reply before `idle`.
 
-An interrupt raises `KeyboardInterrupt` inside `kernmini.user_code()` for synchronous code or cancels an `await` task via `asyncio.CancelledError`, which propagates to `kernmini` and is reported as `KeyboardInterrupt`.
+`ZMQInteractiveShell.run_awaitable` uses `kernmini.await_user_code` for cells, magics and kernel operations. An interrupt raises `KeyboardInterrupt` inside `kernmini.user_code()` for synchronous code or cancels an `await` task via `asyncio.CancelledError`, which propagates to `kernmini` and is reported as `KeyboardInterrupt`.
 
 ## Kernel operations
 
@@ -46,7 +46,7 @@ An interrupt raises `KeyboardInterrupt` inside `kernmini.user_code()` for synchr
 `shell/ops.py` implements them with `fastcore.funccall`:
 
 - `schemas` builds each named tool's JSON schema with `get_schema_nm`. Names stay as written, such as `calc.add`.
-- `call` runs a tool with `call_func`, then awaits the result through `shell.run_awaitable(...)` so synchronous segments inside async tools stay interruptible. Prints and displays stream live as usual.
+- `call` runs a tool with `call_func`, then awaits the result. Prints and displays stream live as usual.
 - `eval` evaluates each expression in `user_ns` without awaiting and returns one `user_expressions` record per expression.
 
 `ipymini` formats `call` and `eval` results with `shell.format`, passing through plain `str` and binary MIME bytes detected by `fastcore.xtras.detect_mime`, applying [the usual metadata rules](#output-input-and-context), and leaving `bytes` base64 encoding to `kernmini`'s JSON serializer (`fastcore.nbio.jupyter_json_default`).

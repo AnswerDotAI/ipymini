@@ -11,7 +11,8 @@ dependencies = [
   "comm>=0.2.3",
   "fastcore>=2.3.22",
   "ipycore[ty]>=0.1.11",
-  "kernmini>=0.1.31",
+  "jety>=0.1.9",
+  "kernmini>=0.1.34",
 ]
 version = "0.1.41"
 

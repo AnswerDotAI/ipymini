@@ -15,7 +15,7 @@ os.environ.setdefault("PYDEVD_USE_SYS_MONITORING", "0")
 
 import ipycore, jety
 from ipycore import Shell, install_io
-from kernmini import CommandGroup, user_code
+from kernmini import CommandGroup, user_code, await_user_code
 
 from ..debug import Debugger
 from ..debug.cells import debug_cell_filename
@@ -33,20 +33,9 @@ experimental_completions_key = "_jupyter_types_experimental"
 def _dbg(*args): print("[shell]", *args, file=_real_stderr, flush=True)
 
 
-def _param_json(p) -> dict:
-    d = {"label": p.label}
-    if p.documentation: d["documentation"] = {"value": p.documentation}
-    return d
-
-
-def _sig_json(s) -> dict:
-    d = {"label": s.label, "parameters": [_param_json(p) for p in s.parameters]}
-    if s.documentation: d["documentation"] = {"value": s.documentation}
-    return d
-
-
 class ZMQInteractiveShell(Shell):
     "Shared kernel shell named `ZMQInteractiveShell` for third-party notebook detection."
+    run_awaitable = staticmethod(await_user_code)
 
 
 @cache
@@ -122,6 +111,7 @@ class MiniShell:
         if self.is_primary:
             self.ipy.kernel = kernel
             set_kernel(kernel)
+            self.debugger.event_callback = lambda ev: kernel.iopub.send("debug_event", content=ev)
 
     @property
     def comm_manager(self): return get_comm_manager()
@@ -159,12 +149,7 @@ class MiniShell:
         info = self.ipy.inspect(code, cursor_pos, detail_level)
         bundle = {}
         if info.text: bundle["text/plain"] = info.text
-        if info.signatures:
-            sigs = [_sig_json(s) for s in info.signatures]
-            sig_help = dict(signatures=sigs, activeSignature=info.active_signature)
-            if info.active_parameter is not None: sig_help["activeParameter"] = info.active_parameter
-            bundle["application/json"] = sig_help
-            bundle.setdefault("text/plain", "\n".join(s["label"] for s in sigs))
+        if data := info.signature_help: bundle["application/json"] = data
         return dict(status="ok", found=bool(bundle), data=bundle, metadata={})
 
     def is_complete(self, code: str) -> dict:
