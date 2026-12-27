@@ -7,6 +7,10 @@ async def test_rich_output_and_payloads(tmp_path):
         await kc.exec_ok("from IPython.display import display, HTML, clear_output\nget_ipython().ast_node_interactivity = 'all'")
         code = '''from fastcore.basics import FullString, PrettyString
 FullString(str(1+1))
+class Report:
+    def __repr__(self): return FullString('report')
+Report()
+[Report()]
 None
 def f(): ...
 for i in range(2): i + 10
@@ -15,10 +19,10 @@ print('out', end='')
 PrettyString(str(4-3))'''
         reply, outputs = await kc.exec_ok(code)
         kinds = [m['msg_type'] for m in outputs if m['msg_type'] != 'status']
-        assert kinds == ['execute_input', 'execute_result', 'display_data', 'stream', 'execute_result']
+        assert kinds == ['execute_input', 'execute_result', 'execute_result', 'execute_result', 'display_data', 'stream', 'execute_result']
         results = iopub_msgs(outputs, 'execute_result')
-        assert [m['content']['data']['text/plain'] for m in results] == ['2', '1']
-        assert [m['content']['metadata'].get('full', False) for m in results] == [True, False]
+        assert [m['content']['data']['text/plain'] for m in results] == ['2', 'report', '[report]', '1']
+        assert [m['content']['metadata'].get('full', False) for m in results] == [True, True, False, False]
         assert all(m['content']['execution_count'] == reply['content']['execution_count'] for m in results)
         assert 'hello' in iopub_msgs(outputs, 'display_data')[0]['content']['data']['text/html']
         assert stream_text(outputs) == 'out'

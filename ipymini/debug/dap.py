@@ -5,7 +5,7 @@ Metadata commands (`configurationDone`, `debugInfo`, `dumpCell`, `inspectVariabl
 # - order: 1
 # - title: DAP debugger
 
-import logging, os, sys, threading
+import json, logging, os, sys, threading
 
 from fastcore.basics import nested_idx
 from fastcore.xtras import truncstr
@@ -193,15 +193,12 @@ class Debugger:
         if self.stopped_threads and args.get("frameId") is not None:
             frame_id = args.get("frameId")
             if not isinstance(frame_id, int): return self._fail(request, "invalid frame", body=self.empty_rich)
-            code = f"get_ipython().format({var_name})"
-            try: reply = self._request('evaluate', expression=code, frameId=frame_id, context="clipboard")
+            code = f"__import__('json').dumps(get_ipython().format({var_name}), default=__import__('fastcore.nbio').nbio.jupyter_json_default)"
+            try: reply = self._request('evaluate', expression=code, frameId=frame_id, context="clipboard", format=dict(rawString=True))
             except TimeoutError: return self._fail(request, "timeout", body=self.empty_rich)
-            if reply.get("success"):
-                try: repr_data, repr_metadata = eval(nested_idx(reply, "body", "result") or "", {}, {})
-                except (SyntaxError, NameError, TypeError, ValueError): repr_data, repr_metadata = {}, {}
-                body = dict(data=repr_data or {}, metadata={k: v for k, v in (repr_metadata or {}).items() if k in (repr_data or {})})
-                return self._ok(request, **body)
-            return self._fail(request, "evaluate failed", body=self.empty_rich)
+            if not reply.get("success"): return self._fail(request, "evaluate failed", body=self.empty_rich)
+            data,md = json.loads(reply["body"]["result"])
+            return self._ok(request, data=data, metadata=md)
 
         if var_name in ip.ns:
             data, md = ip.format(ip.ns[var_name])
