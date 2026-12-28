@@ -21,7 +21,7 @@ from ..debug import Debugger
 from ..debug.cells import debug_cell_filename
 from ..term import LiveSink, full_metadata
 from .comms import get_comm_manager, set_kernel
-from .ops import ops, run_op
+from .ops import ops, dispatch_op
 
 __all__ = ["ZMQInteractiveShell", "MiniShell", "make_shell_factory"]
 
@@ -84,11 +84,7 @@ class MiniShell:
         with self.output_context(silent=silent, allow_stdin=allow_stdin, count=execution_count) as ctx:
             try:
                 self.debugger.trace_current_thread()
-                md = self.kernel.current_metadata()
-                if name := next((k for k in ops if k in md), None):
-                    result = await run_op(self.ipy, name, md[name])
-                    if result is not None: self.ipy.publish_result(*result)
-                else:
+                if not await dispatch_op(self.ipy, self.kernel.current_metadata()):
                     error = (await self.ipy.arun(code, store_history=store_history, silent=silent)).error_info
                 if error is None and user_expressions: user_expr = self.ipy.user_expressions(user_expressions)
             except asyncio.CancelledError: raise
