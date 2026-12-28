@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.42
+
+### New Features
+
+- Dispatch kernel operations from execute metadata ([#70](https://github.com/AnswerDotAI/ipymini/pull/70)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.41
 
 ### New Features
