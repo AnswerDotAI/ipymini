@@ -10,9 +10,18 @@ from fastcore.xtras import detect_mime
 
 from ..term.display import full_metadata
 
-__all__ = ["run_op", "fmt_result", "ops"]
+__all__ = ["run_op", "dispatch_op", "fmt_result", "ops"]
 
 ops = ("schemas", "call", "eval")
+
+
+async def dispatch_op(shell, metadata) -> bool:
+    "Run and publish a metadata operation. Return False only if no operation matched."
+    name = next((k for k in ops if k in metadata), None)
+    if name is None: return False
+    result = await run_op(shell, name, metadata[name])
+    if result is not None: shell.publish_result(*result)
+    return True
 
 
 async def run_op(
