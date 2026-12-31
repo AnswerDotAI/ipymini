@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.43
+
+### Bug Fixes
+
+- Send Python output through Kernmini's publish API ([#71](https://github.com/AnswerDotAI/ipymini/pull/71)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.42
 
 ### New Features
