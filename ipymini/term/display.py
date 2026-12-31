@@ -28,7 +28,7 @@ class LiveSink(IOSink):
     handles_display = True
 
     def __init__(self,
-        kernel, # Active `kernmini` kernel handle supplying `stream`, `request_input`, and `iopub`
+        kernel, # Active `kernmini` kernel handle supplying `stream`, `request_input`, and `publish`
         *,
         silent: bool = False, # Suppress live stream, display, and result emission
         allow_stdin: bool = False, # Allow `input()` and `getpass()` prompts via `kernel.request_input`
@@ -53,7 +53,7 @@ class LiveSink(IOSink):
     def _send(self, msg_type: str, content: dict, buffers=None):
         if self.silent: return
         self.flush()
-        self.kernel.iopub.send(msg_type, content=content, buffers=buffers)
+        self.kernel.publish(msg_type, content, buffers=buffers)
 
     def display(self,
         data: dict, # MIME-type keyed display bundle

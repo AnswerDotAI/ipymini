@@ -28,7 +28,7 @@ class IpyminiComm(base_comm.BaseComm):
         kernel = _kernel
         if kernel is None: return
         content = dict(data=data or {}, comm_id=self.comm_id, **kwargs)
-        kernel.iopub.send(msg_type, content=content, metadata=metadata or {}, ident=self.topic, buffers=buffers)
+        kernel.publish(msg_type, content, metadata=metadata, ident=self.topic, buffers=buffers)
 
 
 def set_kernel(kernel) -> None:

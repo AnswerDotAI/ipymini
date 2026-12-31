@@ -107,7 +107,7 @@ class MiniShell:
         if self.is_primary:
             self.ipy.kernel = kernel
             set_kernel(kernel)
-            self.debugger.event_callback = lambda ev: kernel.iopub.send("debug_event", content=ev)
+            self.debugger.event_callback = lambda ev: kernel.publish("debug_event", ev)
 
     @property
     def comm_manager(self): return get_comm_manager()
