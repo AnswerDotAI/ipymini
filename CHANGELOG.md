@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.1.44
+
+### New Features
+
+- Drop removed `user` argument when installing kernelspecs ([#72](https://github.com/AnswerDotAI/ipymini/pull/72)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.43
 
 ### Bug Fixes
