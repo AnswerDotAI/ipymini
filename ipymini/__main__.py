@@ -24,7 +24,7 @@ def _install_kernelspec(argv: list[str]):
     prefix = args.prefix or (sys.prefix if args.sys_prefix else None)
 
     kernel_dir = Path(__file__).resolve().parents[1] / "share" / "jupyter" / "kernels" / "py"
-    install_kernelspec_dir(kernel_dir, "py", user=args.user, prefix=prefix)
+    install_kernelspec_dir(kernel_dir, "py", prefix=prefix)
 
 
 def main():
